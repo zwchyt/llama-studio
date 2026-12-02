@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, Plus, Trash2, FileText, Loader2, Search, Upload, X, AlertTriangle, Download, FileUp, Pencil, Check, ChevronUp, ChevronDown, Copy, Eye, Settings2 } from 'lucide-react'
+import { Plus, Trash2, FileText, Loader2, Search, Upload, X, AlertTriangle, FileUp, Pencil, Check, ChevronUp, ChevronDown, Copy, Eye, Settings2 } from 'lucide-react'
 import { notify } from '../store/notificationStore'
 import { safeCall } from '../utils/safeCall'
 import { playEvent } from '../utils/sound'
@@ -9,6 +9,7 @@ import { useBubbleTip } from './useBubbleTip'
 import { extractTextFromFile } from '../utils/extractText'
 import type { KnowledgeBaseMeta, KnowledgeDoc, KnowledgeDocContent, KnowledgeHit } from '../../../shared/types'
 import '../styles/knowledge.css'
+import '../styles/knowledge-dashboard.css'
 
 // ── 高亮：按「命中词」切分文本为 命中/未命中 片段 ──
 // 必须按词切，不能按整条查询串：检索走的是 tokenize 后的词（中文是二元组），
@@ -74,7 +75,7 @@ function loadKbChunkPrefs(): Record<string, KbChunkPref> {
 // ── 命中卡片高度由用户自己调（结果区右上角的滑块），选择持久化 ──
 // 块正文长度差异很大，固定值不可能人人合适：给一个可调区间，默认取中偏上。
 const KB_HIT_H_KEY = 'llama-studio-kb-hit-height'
-const HIT_H_MIN = 120
+const HIT_H_MIN = 0
 const HIT_H_MAX = 560
 const HIT_H_STEP = 20
 const HIT_H_DEFAULT = 260
@@ -265,6 +266,10 @@ export default function KnowledgeView() {
   const [searching, setSearching] = useState(false)
   /** 范围开关：false = 当前库，true = 全部库 */
   const [searchAll, setSearchAll] = useState(false)
+  /** 文档筛选：只看已写导航信息 / 待补充的文档 */
+  const [docFilter, setDocFilter] = useState<'all' | 'done' | 'todo'>('all')
+  /** 结果排序：后端相关度顺序 / 按文档名展示 */
+  const [hitSort, setHitSort] = useState<'score' | 'doc'>('score')
   const [hits, setHits] = useState<KnowledgeHit[]>([])
   const [lowConf, setLowConf] = useState(false)
   /** 置信度偏低的库名（只含「有命中但不达标」的库） */
@@ -279,9 +284,62 @@ export default function KnowledgeView() {
   const [topMargin, setTopMargin] = useState(0)
   const [searched, setSearched] = useState(false)
 
+  // ── Dashboard 视图状态：仅控制展示，不触碰检索/导入逻辑 ──
+  const [kdTab, setKdTab] = useState<'results' | 'manage' | 'distribution' | 'terms'>('results')
+  const [kdExpanded, setKdExpanded] = useState<Set<number>>(new Set())
+  const kdSearchRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        kdSearchRef.current?.focus()
+        kdSearchRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const activeBase = bases.find(b => b.id === activeId) || null
   const activeName = activeBase?.name ?? ''
   const activeSummary = activeBase?.summary ?? ''
+
+  // 概览数字只从现有数据派生，不引入示例数据，也不新增接口。
+  const overview = useMemo(() => {
+    const docCount = bases.reduce((n, b) => n + (b.docCount || 0), 0)
+    const chunkCount = bases.reduce((n, b) => n + (b.chunkCount || 0), 0)
+    const done = docs.filter(d => !!d.summaryOneLine?.trim() || (d.keywords?.length ?? 0) > 0 || !!d.fullSummary?.trim()).length
+    return { docCount, chunkCount, done, coverage: docs.length ? Math.round(done / docs.length * 100) : 0 }
+  }, [bases, docs])
+
+  const visibleDocs = useMemo(() => docs.filter(d => {
+    const done = !!d.summaryOneLine?.trim() || (d.keywords?.length ?? 0) > 0 || !!d.fullSummary?.trim()
+    return docFilter === 'all' || (docFilter === 'done' ? done : !done)
+  }), [docs, docFilter])
+
+  // 排序只在展示层做，检索接口与返回顺序不动。
+  const sortedHits = useMemo(() => hitSort === 'score' ? hits
+    : [...hits].sort((a, b) => a.docName.localeCompare(b.docName, 'zh')), [hits, hitSort])
+
+  // ── Dashboard 面板派生数据：全部来自现有 bases / hits / docs，不引入示例数据 ──
+  const kdHitByBase = useMemo(() => bases.map(b => ({
+    id: b.id, name: b.name, chunks: b.chunkCount || 0,
+    hits: hits.filter(h => h.kbName === b.name).length
+  })), [bases, hits])
+  const kdTerms = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    const out: string[] = []
+    words.forEach(w => {
+      out.push(w)
+      if (/^[\u4e00-\u9fa5]{2,}$/.test(w)) {
+        for (let i = 0; i < w.length - 1; i++) out.push(w.slice(i, i + 2))
+      }
+    })
+    return [...new Set(out)]
+  }, [query])
+  const kdBaseColors = ['#22c55e', '#f97316', '#8b5cf6', '#3b82f6', '#eab308', '#ec4899']
+
 
   const refreshBases = useCallback(async () => {
     const list = await window.api.knowledgeList().catch(() => [])
@@ -301,8 +359,10 @@ export default function KnowledgeView() {
   }, [refreshBases])
 
   useEffect(() => {
-    if (activeId) { loadDocs(activeId); setHits([]); setSearched(false); setQuery(''); setSummaryEditing(null) }
-    else setDocs([])
+    if (activeId) {
+      loadDocs(activeId); setHits([]); setSearched(false); setQuery(''); setSummaryEditing(null)
+      setDocFilter('all'); setHitSort('score')
+    } else setDocs([])
   }, [activeId, loadDocs])
 
   async function handleCreate() {
@@ -707,434 +767,446 @@ export default function KnowledgeView() {
   const hitDocCount = new Set(hits.map(h => `${h.kbName ?? ''}\u0000${h.docName}`)).size
   const lowConfReason = lowConfNoSignal
     ? `查询词在库里过于常见、没有区分度：命中 ${hits.length} 条，分数挤在 ${hitScoreRange} 之间`
-      + (hitDocCount === 1 ? `，且都来自同一个文档的 ${hits.length} 个块` : '')
-      + '。这个排序没有参考价值——改用文档里实际出现的说法（具体名词、命令、英文标识符）重搜，比逐条读更有效。'
+    + (hitDocCount === 1 ? `，且都来自同一个文档的 ${hits.length} 个块` : '')
+    + '。这个排序没有参考价值——改用文档里实际出现的说法（具体名词、命令、英文标识符）重搜，比逐条读更有效。'
     : ''
 
   return (
     <div className="kb-view">
       {tipNode}
-      <div className="kb-header">
-        <BookOpen size={22} />
-        <h2>知识库</h2>
-        <span className="kb-header-hint">BM25 关键词检索 · 全程本地</span>
+
+      {/* 顶栏：面包屑 + 搜索 + 导出 / 导入（复用组件已有处理函数） */}
+      <div className="kd-topbar">
+        <div className="kd-crumb">知识库 <span>/</span> <b>检索概览</b></div>
+        <div className="kd-topsearch">
+          <Search size={14} />
+          <input
+            ref={kdSearchRef}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !searching) void handleSearch() }}
+            placeholder="检索分块内容、术语、标识符…"
+          />
+          <kbd>⌘K</kbd>
+        </div>
+        <div className="kd-topactions">
+          <button className="kd-btn" disabled={!activeBase} onClick={handleExport}>导出</button>
+          <button className="kd-btn primary" onClick={() => importInputRef.current?.click()}>导入文档</button>
+        </div>
       </div>
 
-      <div className="kb-body">
-        {/* 左栏：知识库列表 */}
-        <div className="kb-sidebar">
-          <div className="kb-sidebar-head">
-            <span>我的知识库</span>
-            <div className="kb-sidebar-actions">
-              {/* disabled 按钮收不到鼠标事件，原生 title 反而能弹：事件挂外层 span 保住提示 */}
-              <span style={{ display: 'inline-flex' }} {...tip('导出当前知识库（JSON）')}>
-                <button className="btn btn-ghost btn-icon" aria-label="导出当前知识库（JSON）" disabled={!activeBase} onClick={handleExport}>
-                  <Download size={15} />
-                </button>
-              </span>
-              <button className="btn btn-ghost btn-icon" aria-label="导入知识库（.kb.json）" {...tip('导入知识库（.kb.json）')} onClick={() => importInputRef.current?.click()}>
-                <FileUp size={15} />
-              </button>
-              <button className="btn btn-ghost btn-icon" aria-label="新建知识库" {...tip('新建知识库')} onClick={() => setCreating(v => !v)}>
-                <Plus size={15} />
-              </button>
-              <input
-                ref={importInputRef}
-                type="file"
-                accept=".json"
-                style={{ display: 'none' }}
-                onChange={handleImportFile}
-              />
-            </div>
-          </div>
-          {creating && (
-            <div className="kb-create-row">
-              <input
-                autoFocus
-                className="kb-input"
-                value={newName}
-                onChange={e => setNewName(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') { setCreating(false); setNewName('') } }}
-                placeholder="知识库名称…"
-              />
-              <button className="btn btn-primary btn-sm" onClick={handleCreate} disabled={!newName.trim()}>创建</button>
-            </div>
-          )}
-          <div className="kb-list">
-            {bases.length === 0 && !creating && (
-              <div className="kb-empty-sm">还没有知识库，点击 + 新建</div>
-            )}
-            {bases.map(b => (
-              <div
-                key={b.id}
-                className={`kb-list-item ${activeId === b.id ? 'active' : ''}`}
-                onClick={() => { setActiveId(b.id); resetSearch() }}
-                onDoubleClick={() => startRename('kb', b.id, b.name)}
-              >
-                {renaming?.kind === 'kb' && renaming.id === b.id ? (
-                  <input
-                    autoFocus
-                    className="kb-input kb-rename-input"
-                    value={renameValue}
-                    onChange={e => setRenameValue(e.target.value)}
-                    onClick={e => e.stopPropagation()}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') commitRename()
-                      if (e.key === 'Escape') setRenaming(null)
-                      e.stopPropagation()
-                    }}
-                  />
-                ) : (
-                  <div className="kb-list-item-main">
-                    <span className="kb-list-item-name">{b.name}</span>
-                    <span className="kb-list-item-sub">{b.docCount} 文档 · {b.chunkCount} 块{b.summary ? ' · 已设概括' : ''}</span>
-                  </div>
-                )}
-                <div className="kb-row-actions">
-                  {renaming?.kind !== 'kb' || renaming.id !== b.id ? (
-                    <button
-                      className="btn btn-ghost btn-icon kb-row-btn"
-                      aria-label="重命名"
-                      {...tip('重命名')}
-                      onClick={(e) => { e.stopPropagation(); startRename('kb', b.id, b.name) }}
-                    >
-                      <Pencil size={12} />
-                    </button>
-                  ) : (
-                    <button
-                      className="btn btn-ghost btn-icon kb-row-btn"
-                      aria-label="确认"
-                      {...tip('确认')}
-                      onClick={(e) => { e.stopPropagation(); commitRename() }}
-                    >
-                      <Check size={13} />
-                    </button>
-                  )}
-                  <button
-                    className="btn btn-ghost btn-icon text-danger kb-list-item-del"
-                    aria-label="删除知识库"
-                    {...tip('删除知识库')}
-                    onClick={(e) => { e.stopPropagation(); openDeletePop(e, b) }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+      {/* 内嵌侧栏：知识库列表 + 本机索引 */}
+      <aside className="kd-side">
+        <div className="kd-side-label">知识库</div>
+        <div className="kd-side-head">
+          <span>我的知识库</span>
+          <span style={{ display: 'inline-flex', gap: 2 }}>
+            <button className="kd-mini" {...tip('导入知识库（.kb.json）')} onClick={() => importInputRef.current?.click()}><FileUp size={13} /></button>
+            <button className="kd-mini" {...tip('新建知识库')} onClick={() => setCreating(v => !v)}><Plus size={13} /></button>
+          </span>
         </div>
-
-        {/* 右栏：可切换范围的检索 + 文档管理 */}
-        <div className="kb-main">
-          {/* 顶部搜索栏常驻：范围按钮关闭时只搜当前选中的库，打开时跨全部知识库检索。 */}
-          {bases.length > 0 && (
-            <div className="kb-search">
-              <div className="kb-search-bar">
-                <Search size={15} />
+        <input ref={importInputRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
+        {creating && (
+          <div className="kd-create">
+            <input
+              autoFocus className="kb-input"
+              value={newName}
+              onChange={e => setNewName(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') { setCreating(false); setNewName('') } }}
+              placeholder="知识库名称…"
+            />
+            <button className="kd-btn primary" onClick={handleCreate} disabled={!newName.trim()}>创建</button>
+          </div>
+        )}
+        <div className="kd-lib-list">
+          {bases.length === 0 && !creating && <div className="kb-empty-sm">还没有知识库，点击 + 新建</div>}
+          {bases.map((b, i) => (
+            <div
+              key={b.id}
+              className={`kd-lib ${activeId === b.id ? 'on' : ''}`}
+              onClick={() => { setActiveId(b.id); resetSearch() }}
+              onDoubleClick={() => startRename('kb', b.id, b.name)}
+            >
+              <i className="kd-dot" style={{ background: kdBaseColors[i % kdBaseColors.length] }} />
+              {renaming?.kind === 'kb' && renaming.id === b.id ? (
                 <input
-                  className="kb-input"
-                  value={query}
-                  onChange={e => {
-                    setQuery(e.target.value)
-                    // 清空输入即复位结果区，恢复默认布局（不留旧卡片）
-                    if (!e.target.value.trim()) resetSearch()
-                  }}
-                  onKeyDown={e => { if (e.key === 'Enter' && !searching) handleSearch() }}
-                  placeholder={searchAll
-                    ? `跨全部 ${bases.length} 个知识库搜索：输入关键词…`
-                    : `在《${activeName || '当前知识库'}》中搜索：输入关键词…`}
+                  autoFocus className="kb-input kd-rename"
+                  value={renameValue}
+                  onChange={e => setRenameValue(e.target.value)}
+                  onClick={e => e.stopPropagation()}
+                  onKeyDown={e => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenaming(null); e.stopPropagation() }}
                 />
-                {/* 禁用态按钮收不到鼠标事件，气泡挂外层 span，与「返回」按钮同一处理。 */}
-                <span style={{ display: 'inline-flex' }} {...tip(searchAll ? '正在搜全部知识库，点击改为只搜当前库' : '正在搜当前知识库，点击改为搜全部知识库')}>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${searchAll ? 'btn-primary' : 'btn-ghost'}`}
-                    aria-pressed={searchAll}
-                    aria-label={searchAll
-                      ? '搜索范围：全部知识库。点击改为只搜当前库'
-                      : `搜索范围：当前知识库${activeName ? `《${activeName}》` : ''}。点击改为搜全部知识库`}
-                    onClick={toggleScope}
-                    disabled={searching}
-                  >
-                    {searchAll ? '全部库' : '当前库'}
-                  </button>
-                </span>
-                {searched && (
-                  <span style={{ display: 'inline-flex' }} {...tip('退出搜索，回到文档管理')}><button className="btn btn-ghost btn-sm" onClick={resetSearch} disabled={searching}>返回</button></span>
-                )}
-                <button className="btn btn-primary btn-sm" onClick={() => handleSearch()} disabled={!query.trim() || searching}>
-                  {searching ? <Loader2 size={13} className="kb-spin" /> : '搜索'}
-                </button>
-              </div>
-              {/* 结果统计挂在搜索框正下方：它说明的是「这次搜索」，属于搜索栏的附属信息。
-                  之前它放在结果栅格内部占一整行，加上下栅格间距和右栏间距，
-                  卡片上方会凭空多出约 44px 的空带——看着就像结果被挤下去了。 */}
-              {searched && (
-                <div className="kb-hits-meta">
-                  <span
-                    className="kb-hits-stat"
-                    {...tip(searchAll
-                      ? '结果按「跨知识库融合排名」排序：各库的 BM25 分是各自算 idf 的，量纲不同、不可跨库比较，所以卡片上显示的相关度不一定递减。'
-                      : '结果按当前库内的 BM25 相关度降序，分数在同一个库内可以直接比较。')}
-                  >
-                    {searchAll
-                      ? `跨 ${searchedCount} 库 · 命中 ${hits.length} 条 · 按融合排名`
-                      : `当前库 · 命中 ${hits.length} 条 · 按库内相关度`}
-                    {/* 排序优势：倍数够大说明 top 明显优于其余，是「高置信」的依据之一。
-                        全库时只有前两名同库才有值；当前库时前两名必然同库。 */}
-                    {topMargin > 0 && ` · top ${topMargin}×`}
-                  </span>
-                  {/* 单个库的弱化说明：不用告警色。
-                      某个库区分度不足 / 没命中，不代表这次检索整体不可靠——
-                      只要 top 明显领先，就不该报警告。 */}
-                  {kbNote && <span className="kb-hits-note" {...tip(kbNote)}>{kbNote}</span>}
-                  {/* 卡片高度自己调：块正文长度差异大，固定值不可能人人合适 */}
-                  <label className="kb-hit-h" {...tip('调整每个命中卡片的高度（卡片内可滚动）')}>
-                    <span>块高</span>
-                    <input
-                      type="range"
-                      min={HIT_H_MIN}
-                      max={HIT_H_MAX}
-                      step={HIT_H_STEP}
-                      value={hitHeight}
-                      onChange={e => setHitHeight(Number(e.target.value))}
-                    />
-                    <span className="kb-hit-h-val">{hitHeight}</span>
-                  </label>
-                </div>
+              ) : (
+                <span className="kd-lib-name" {...tip(b.name)}>{b.name}</span>
               )}
+              <span className="kd-lib-badge">{b.chunkCount || 0}</span>
+              {activeId === b.id && (
+                <span className="kd-lib-actions" onClick={e => e.stopPropagation()}>
+                  <button className="kd-mini" {...tip('重命名')} onClick={() => startRename('kb', b.id, b.name)}><Pencil size={11} /></button>
+                  <button className="kd-mini danger" {...tip('删除')} onClick={e => openDeletePop(e, b)}><Trash2 size={11} /></button>
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="kd-side-card">
+          <div className="kd-side-card-title"><i />本机索引</div>
+          <div className="kd-progress"><i style={{ width: `${docs.length ? Math.min(100, Math.round(docs.length / Math.max(1, overview.docCount) * 100)) : 0}%` }} /></div>
+          <div className="kd-side-card-meta"><span>{bases.length} 个库 · {overview.chunkCount} 块</span><button className="kd-link" onClick={() => setKdTab('manage')}>查看明细 →</button></div>
+        </div>
+      </aside>
+
+      <div className="kd-subhead">
+        <div>
+          <h1>{kdTab === 'results' ? '检索概览' : kdTab === 'manage' ? '文档管理' : kdTab === 'distribution' ? '命中分布' : '检索词'}</h1>
+          <p>{searchAll ? `跨 ${bases.length} 个知识库` : activeName ? `当前库《${activeName}》` : '未选择知识库'} · 命中 {hits.length} 块 · 关键词「{query || '—'}」</p>
+        </div>
+        <div className="kd-subactions">
+          <button className="kd-ghost" onClick={toggleScope}>{searchAll ? '全部知识库' : '当前知识库'}</button>
+          <button className="kd-ghost" onClick={() => setDocFilter(docFilter === 'all' ? 'done' : 'all')}>筛选{docFilter !== 'all' ? ' · 已概括' : ''}</button>
+        </div>
+      </div>
+
+      <nav className="kd-tabs">
+        {([['results', '检索结果'], ['manage', '文档管理'], ['distribution', '命中分布'], ['terms', '检索词']] as const).map(([id, label]) => (
+          <button key={id} className={kdTab === id ? 'on' : ''} onClick={() => setKdTab(id)}>{label}</button>
+        ))}
+      </nav>
+
+      <div className="kd-main">
+        <div className="kd-scroll">
+          {/* 四张统计卡：数值全部来自 bases / docs / overview */}
+          <div className="kd-stats">
+            <div className="kd-stat"><div className="kd-stat-label">知识库<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></div><div className="kd-stat-value">{bases.length}</div><div className="kd-trend">↑ {bases.length} 个本地库</div></div>
+            <div className="kd-stat"><div className="kd-stat-label">文档总数<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></div><div className="kd-stat-value">{overview.docCount.toLocaleString()}</div><div className="kd-trend">↑ {overview.docCount} 个文档</div></div>
+            <div className="kd-stat"><div className="kd-stat-label">内容分块<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></div><div className="kd-stat-value">{overview.chunkCount.toLocaleString()}</div><div className="kd-trend">↑ {overview.chunkCount} 块已索引</div></div>
+            <div className="kd-stat"><div className="kd-stat-label">概括完成度<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></div><div className="kd-stat-value">{overview.coverage}%</div><div className="kd-trend mute">旧库该字段可缺省</div></div>
+          </div>
+
+          {kdTab === 'results' && (
+            <>
+              <div className="kd-panels">
+                {/* 命中分布：每个库的命中块数，均值虚线 */}
+                <div className="kd-panel">
+                  <div className="kd-panel-head"><div><div className="kd-panel-title">命中分布</div><div className="kd-panel-sub">按知识库统计当前检索命中块数</div></div><span className="kd-badge">{hits.length} 命中</span></div>
+                  <div className="kd-chart">
+                    <div className="kd-yaxis"><span>100%</span><span>50%</span><span>0%</span></div>
+                    <div className="kd-bars">
+                      <div className="kd-dash" style={{ bottom: `${22 + (kdHitByBase.length ? Math.round(kdHitByBase.reduce((s, b) => s + b.hits, 0) / kdHitByBase.length / Math.max(1, ...kdHitByBase.map(b => b.hits)) * 100) : 0) / 100 * 162}px` }}><span>平均</span></div>
+                      {kdHitByBase.map(b => (
+                        <div key={b.id} className="kd-barcol">
+                          <div className="kd-barwrap"><div className={`kd-bar ${activeId === b.id ? 'on' : ''}`} style={{ height: `${Math.max(3, b.hits / Math.max(1, ...kdHitByBase.map(x => x.hits)) * 100)}%` }}><span>{b.hits}</span></div></div>
+                          <div className="kd-barlabel" {...tip(b.name)}>{b.name}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 分块构成：各库块数占比 */}
+                <div className="kd-panel">
+                  <div className="kd-panel-head"><div><div className="kd-panel-title">分块构成</div><div className="kd-panel-sub">按知识库切分的块数量</div></div><span className="kd-badge">{overview.chunkCount} chunks</span></div>
+                  <div className="kd-bignum">{overview.chunkCount}<small>chunks · {bases.length} sources</small></div>
+                  <div className="kd-tri">
+                    {kdHitByBase.slice(0, 3).map(b => (
+                      <div key={b.id} className="kd-tri-col"><div className="kd-tri-pct">{overview.chunkCount ? Math.round(b.chunks / overview.chunkCount * 100) : 0}%<span>{b.chunks}</span></div><div className="kd-tri-name" {...tip(b.name)}>{b.name}</div></div>
+                    ))}
+                  </div>
+                  <div className="kd-stack">{kdHitByBase.map((b, i) => <i key={b.id} style={{ width: `${overview.chunkCount ? b.chunks / overview.chunkCount * 100 : 0}%`, background: kdBaseColors[i % kdBaseColors.length] }} />)}</div>
+                  <div className="kd-legend">{kdHitByBase.slice(0, 4).map((b, i) => <span key={b.id}><em style={{ background: kdBaseColors[i % kdBaseColors.length] }} />{b.name} {b.chunks}</span>)}</div>
+                </div>
+
+                {/* 命中明细：前五块 */}
+                <div className="kd-panel">
+                  <div className="kd-panel-head"><div><div className="kd-panel-title">命中明细</div><div className="kd-panel-sub">按相关度排序的前 {Math.min(5, sortedHits.length)} 块</div></div><span className="kd-badge green">{hits.length} 命中</span></div>
+                  <div className="kd-rows">
+                    {sortedHits.slice(0, 5).map((h, i) => (
+                      <div key={i} className="kd-row">
+                        <div className="kd-row-name"><b>{h.docName}</b> · 第 {h.ordinal} 块</div>
+                        <div className="kd-minibar"><i style={{ width: `${Math.max(4, h.score / Math.max(0.01, sortedHits[0]?.score ?? 1) * 100)}%` }} /></div>
+                        <div className="kd-row-amt">{h.score.toFixed(2)}<small>命中 {h.matched?.length ?? 0} 词</small></div>
+                      </div>
+                    ))}
+                    {sortedHits.length === 0 && <div className="kb-empty-sm">当前关键词没有命中</div>}
+                  </div>
+                </div>
+
+                {/* 检索漏斗：花瓣图，数字全部来自现有状态 */}
+                <div className="kd-panel">
+                  <div className="kd-panel-head"><div><div className="kd-panel-title">检索漏斗</div><div className="kd-panel-sub">查询词 → 命中 → 展开 → 来源覆盖</div></div><span className="kd-badge">{hits.length} 块命中</span></div>
+                  <div className="kd-funnel">
+                    <svg viewBox="30 18 200 200" className="kd-flower">
+                      {/*
+                        花瓣 = 白色底瓣 + 一层朦胧的渐变色罩。
+                        色罩铺满整瓣，但用「透明度渐变」从中心向外淡出：
+                        中心浓（opacity≈0.95）→ 中段半透 → 数值对应位置完全透明。
+                        数值决定淡出距离（√(value/max)），所以看不到任何硬边或折线，
+                        只是颜色像遮罩一样渐渐晕开；再叠一层轻微模糊让过渡更柔。
+                      */}
+                      {(() => {
+                        const petals: { name: string; value: number }[] = [
+                          { name: '命中块', value: hits.length },
+                          { name: '涉及库', value: new Set(hits.map(h => h.kbName)).size },
+                          { name: '已展开', value: kdExpanded.size },
+                          { name: '查询词', value: kdTerms.length },
+                          { name: '当前库', value: kdHitByBase.find(b => b.id === activeId)?.chunks ?? 0 },
+                          { name: '全部块', value: overview.chunkCount }
+                        ]
+                        const max = Math.max(1, ...petals.map(p => p.value))
+                        // 每瓣四色阶用 CSS 变量（--kd-petal-{瓣}-{阶}），深浅主题各自定义，
+                        // 从尖端到外端依次平滑过渡，跟随界面主题变化。
+                        // 饱满瓣：两侧直线收向中心尖点，外端顶边宽而圆润，六瓣拼成一朵花
+                        const PETAL = 'M 130 115 L 92 52 C 92 34 106 28 130 28 C 154 28 168 34 168 52 Z'
+                        return (
+                          <>
+                            <defs>
+                              <clipPath id="kdPetalClip"><path d={PETAL} /></clipPath>
+                              <filter id="kdPetalSoft" x="-20%" y="-20%" width="140%" height="140%">
+                                <feGaussianBlur stdDeviation="3.5" />
+                              </filter>
+                              {petals.map((p, i) => {
+                                const ratio = Math.sqrt(p.value / max)
+                                const c0 = `var(--kd-petal-${i}-0)`
+                                const c1 = `var(--kd-petal-${i}-1)`
+                                const c2 = `var(--kd-petal-${i}-2)`
+                                const c3 = `var(--kd-petal-${i}-3)`
+                                // 规则：尖端第一色对所有瓣都固定占 1/3（基础色带，不随数字变）；
+                                // 数字大就在这 1/3 之外再往外增长第二、三、四色。
+                                // end 至少 34（保证第一色铺满 1/3），数值越大 end 越大。
+                                const end = Math.max(34, Math.min(100, 34 + ratio * 66))
+                                const mid = 34 + (end - 34) * 0.4
+                                const late = 34 + (end - 34) * 0.75
+                                return (
+                                  <linearGradient key={i} id={`kdPetalFill${i}`} x1="0" y1="1" x2="0" y2="0">
+                                    {/* 尖端淡入，第一色稳住前 1/3 */}
+                                    <stop offset="0%" stopColor={c0} stopOpacity="0.16" />
+                                    <stop offset="10%" stopColor={c0} stopOpacity="0.72" />
+                                    <stop offset="34%" stopColor={c0} stopOpacity="0.92" />
+                                    {/* 数字越大，以下色阶越往外延伸 */}
+                                    <stop offset={`${mid.toFixed(1)}%`} stopColor={c1} stopOpacity="0.8" />
+                                    <stop offset={`${late.toFixed(1)}%`} stopColor={c2} stopOpacity="0.6" />
+                                    <stop offset={`${end.toFixed(1)}%`} stopColor={c3} stopOpacity="0" />
+                                    <stop offset="100%" stopColor={c3} stopOpacity="0" />
+                                  </linearGradient>
+                                )
+                              })}
+                            </defs>
+                            {petals.map((p, i) => (
+                              <g key={p.name}>
+                                <g transform={`rotate(${i * 60} 130 115)`}>
+                                  <path d={PETAL} className="kd-petal-base" strokeWidth="2.5" />
+                                  {/* 色罩：整瓣铺满，渐变透明度淡出 + 轻微模糊，边缘全柔 */}
+                                  <g clipPath="url(#kdPetalClip)">
+                                    <path d={PETAL} fill={`url(#kdPetalFill${i})`} filter="url(#kdPetalSoft)" />
+                                  </g>
+                                  <path d={PETAL} className="kd-petal-outline" strokeWidth="2.5" />
+                                </g>
+                                {(() => {
+                                  const rad = (i * 60 - 90) * Math.PI / 180
+                                  // 半径收到 62，让数字与标签都落在瓣内，不越出外端弧顶
+                                  const x = (130 + Math.cos(rad) * 62).toFixed(1)
+                                  const y = (115 + Math.sin(rad) * 62).toFixed(1)
+                                  return (
+                                    <>
+                                      <text x={x} y={(Number(y) - 1).toFixed(1)} textAnchor="middle" fontSize="16" fontWeight="600" className="kd-petal-num">{p.value}</text>
+                                      <text x={x} y={(Number(y) + 11).toFixed(1)} textAnchor="middle" fontSize="9" className="kd-petal-label">{p.name}</text>
+                                    </>
+                                  )
+                                })()}
+                              </g>
+                            ))}
+                          </>
+                        )
+                      })()}
+                    </svg>
+                    <div className="kd-funnel-side">
+                      <div className="kd-funnel-big">{hits.length}</div>
+                      <div className="kd-funnel-cap">命中块 / 共 {overview.chunkCount} 块</div>
+                      <div className="kd-kv"><span>命中占比</span><b>{overview.chunkCount ? Math.round(hits.length / overview.chunkCount * 100) : 0}%</b></div>
+                      <div className="kd-kv"><span>涉及知识库</span><b>{new Set(hits.map(h => h.kbName)).size} / {bases.length}</b></div>
+                      <div className="kd-kv"><span>查询词</span><b>{kdTerms.length}</b></div>
+                      <div className="kd-kv"><span>检索覆盖库</span><b>{searchedCount || '—'}</b></div>
+                      {topMargin > 0 && <div className="kd-kv"><span>top 优势</span><b>{topMargin}×</b></div>}
+                      <div className="kd-kv"><span>已展开全文</span><b>{kdExpanded.size}</b></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 命中卡片网格 */}
+              <div className="kd-panel kd-wide">
+                <div className="kd-panel-head">
+                  <div><div className="kd-panel-title">命中卡片</div><div className="kd-panel-sub">点击展开全文；高亮为实际命中的查询词</div></div>
+                  <div className="kd-panel-tools">
+                    {searched && (
+                      <div className="kd-seg">
+                        <button className={hitSort === 'score' ? 'on' : ''} onClick={() => setHitSort('score')}>按相关度</button>
+                        <button className={hitSort === 'doc' ? 'on' : ''} onClick={() => setHitSort('doc')}>按文档</button>
+                      </div>
+                    )}
+                    {searched && <label className="kd-hit-h" {...tip('调整每个命中卡片的高度')}>块高<input type="range" min={HIT_H_MIN} max={HIT_H_MAX} step={HIT_H_STEP} value={hitHeight} onChange={e => {
+                      const v = Number(e.target.value)
+                      setHitHeight(v)
+                      // 滑到最低（0）时把所有已展开的卡片自动收起，避免展开态与最小块高冲突
+                      if (v === 0) setKdExpanded(new Set())
+                    }} /></label>}
+                    <button className="kd-ghost" onClick={resetSearch} disabled={!searched}>返回</button>
+                  </div>
+                </div>
+                {lowConf && (
+                  <div className="kd-warn">
+                    {lowConfReason || '命中置信度较低，结果可能不相关——建议换更具体的关键词重搜。'}
+                    {!lowConfNoSignal && suggested && (
+                      <span>
+                        {suggested.split(/\s+/).map(t => <button key={t} className="kd-chip" onClick={() => handleSearch(t)} disabled={searching}>{t}</button>)}
+                        <button className="kd-chip primary" onClick={() => handleSearch(suggested)} disabled={searching}>用这组词重搜</button>
+                      </span>
+                    )}
+                  </div>
+                )}
+                {kbNote && <div className="kd-warn subtle" {...tip(kbNote)}>{kbNote}</div>}
+                <div className="kd-cards" style={{ ['--kd-hit-h' as string]: `${hitHeight}px` }}>
+                  {sortedHits.length === 0 ? (
+                    <div className="kb-empty-sm">未检索到相关内容。检索是字面词法匹配——换更具体的关键词；命令 / API 原文请整条原样输入。</div>
+                  ) : sortedHits.map((h, i) => {
+                    const open = kdExpanded.has(i)
+                    const y = 18 - Math.min(16, h.score * 3)
+                    return (
+                      <article key={i} className="kd-card">
+                        <div className="kd-card-head"><span className="kd-tag">{h.kbName || activeName || '知识库'}</span><span className="kd-card-name" {...tip(`${h.docName} · 第 ${h.ordinal} 块`)}>{h.docName} · 第 {h.ordinal} 块</span></div>
+                        <div className="kd-card-val">{h.score.toFixed(2)}<svg className="kd-spark" viewBox="0 0 62 20"><polyline points={`0,${y} 14,${Math.max(2, y - 4)} 28,${y + 2} 42,${Math.max(2, y - 6)} 62,${y}`} fill="none" stroke="#22c55e" strokeWidth="1.6" /></svg></div>
+                        <div className="kd-card-trend">↑ 命中 {h.matched?.length ?? 0} 词 · {h.docName}</div>
+                        <div className="kd-termchips">{(h.matched ?? []).slice(0, 4).map(t => <span key={t}>{t}</span>)}{h.adjacent ? <span className="seq">词序 {Math.round(h.adjacent * 100)}%</span> : null}</div>
+                        {/* 正文始终渲染；直接用内联样式控制，展开=完整显示，块高 0 且未展开=隐藏，两者互不冲突 */}
+                        <div
+                          className="kd-card-text"
+                          style={open ? { maxHeight: 'none' } : hitHeight === 0 ? { display: 'none' } : undefined}
+                        ><Hl text={h.text} terms={h.matched ?? []} /></div>
+                        <div className="kd-card-foot"><button className="kd-link" onClick={() => setKdExpanded(prev => { const n = new Set(prev); n.has(i) ? n.delete(i) : n.add(i); return n })}>{open ? '收起' : '展开全文'}</button></div>
+                      </article>
+                    )
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {kdTab === 'distribution' && (
+            <div className="kd-panels">
+              <div className="kd-panel">
+                <div className="kd-panel-head"><div><div className="kd-panel-title">命中分布</div><div className="kd-panel-sub">按知识库统计当前检索命中块数</div></div><span className="kd-badge">{hits.length} 命中</span></div>
+                <div className="kd-chart"><div className="kd-yaxis"><span>100%</span><span>50%</span><span>0%</span></div><div className="kd-bars">
+                  {kdHitByBase.map(b => <div key={b.id} className="kd-barcol"><div className="kd-barwrap"><div className={`kd-bar ${activeId === b.id ? 'on' : ''}`} style={{ height: `${Math.max(3, b.hits / Math.max(1, ...kdHitByBase.map(x => x.hits)) * 100)}%` }}><span>{b.hits}</span></div></div><div className="kd-barlabel">{b.name}</div></div>)}
+                </div></div>
+              </div>
+              <div className="kd-panel">
+                <div className="kd-panel-head"><div><div className="kd-panel-title">分块构成</div><div className="kd-panel-sub">按知识库切分的块数量</div></div><span className="kd-badge">{overview.chunkCount} chunks</span></div>
+                <div className="kd-bignum">{overview.chunkCount}<small>chunks · {bases.length} sources</small></div>
+                <div className="kd-tri">{kdHitByBase.slice(0, 3).map(b => <div key={b.id} className="kd-tri-col"><div className="kd-tri-pct">{overview.chunkCount ? Math.round(b.chunks / overview.chunkCount * 100) : 0}%<span>{b.chunks}</span></div><div className="kd-tri-name">{b.name}</div></div>)}</div>
+                <div className="kd-stack">{kdHitByBase.map((b, i) => <i key={b.id} style={{ width: `${overview.chunkCount ? b.chunks / overview.chunkCount * 100 : 0}%`, background: kdBaseColors[i % kdBaseColors.length] }} />)}</div>
+                <div className="kd-legend">{kdHitByBase.slice(0, 4).map((b, i) => <span key={b.id}><em style={{ background: kdBaseColors[i % kdBaseColors.length] }} />{b.name} {b.chunks}</span>)}</div>
+              </div>
             </div>
           )}
 
-          {searched ? (
-            /* 搜索态：结果独占主区域，文档管理让位——避免两套列表堆在一起 */
-            <div className="kb-hits" style={{ ['--kb-hit-h' as string]: `${hitHeight}px` }}>
-              {lowConf && (
-                <div className="kb-lowconf">
-                  {lowConfReason || '命中置信度较低，结果可能不相关——建议换更具体的关键词重搜。'}
-                  {/* 无区分度时不给建议词：那批词就是用户原查询里没区分度的词，建议回去等于让他再搜一次同样的东西 */}
-                  {!lowConfNoSignal && suggested && (
-                    <span className="kb-lowconf-sug">
-                      建议关键词：
-                      {suggested.split(/\s+/).map(t => (
-                        <button key={t} className="kb-sug-chip" onClick={() => handleSearch(t)} disabled={searching}>{t}</button>
-                      ))}
-                      <button className="kb-sug-chip primary" onClick={() => handleSearch(suggested)} disabled={searching}>用这组词重搜</button>
-                    </span>
-                  )}
-                </div>
-              )}
-              {hits.length === 0 ? (
-                <div className="kb-empty-sm">
-                  未检索到相关内容。检索是字面词法匹配——换更具体的关键词，中文用中文词、代码术语用英文标识符；命令 / API 原文请整条原样输入（保留词序与 --flag）。
-                  {suggested && (
-                    <span className="kb-lowconf-sug">
-                      可试：
-                      {suggested.split(/\s+/).map(t => (
-                        <button key={t} className="kb-sug-chip" onClick={() => handleSearch(t)} disabled={searching}>{t}</button>
-                      ))}
-                    </span>
-                  )}
-                </div>
-              ) : hits.map((h, i) => (
-                <div key={i} className="kb-hit">
-                  <div className="kb-hit-head">
-                    {h.kbName && <span className="kb-hit-kb">{h.kbName}</span>}
-                    <span className="kb-hit-doc">{h.docName} · 第 {h.ordinal} 块</span>
-                    {/* 这个数字是「库内 BM25 相关度」：全库检索时各库 idf 各算各的，
-                        列表按融合排名、数字不一定递减；当前库检索时按分数降序。 */}
-                    <span
-                      className="kb-hit-score"
-                      {...tip(searchAll
-                        ? '库内 BM25 相关度：只在同一个知识库内可比，跨库不可比。列表顺序按跨库融合排名。'
-                        : '库内 BM25 相关度：同一次检索都在当前库内，列表按分数降序，数字可以直接比较。')}
-                    >
-                      {h.score.toFixed(2)}
-                    </span>
-                  </div>
-                  {/* 命中词（按 idf 降序）+ 词序吻合度：正文高亮可能因为分词差异落空，
-                      这里直接列出「靠哪些词、词序对不对」，保证任何情况下都能看出命中依据 */}
-                  {((h.adjacent ?? 0) > 0 || (h.matched && h.matched.length > 0)) && (
-                    <div className="kb-hit-matched">
-                      {(h.adjacent ?? 0) > 0 && (
-                        <span className="kb-hit-seq">词序吻合 {Math.round((h.adjacent ?? 0) * 100)}%</span>
-                      )}
-                      {(h.matched ?? []).map(t => <span key={t} className="kb-hit-term">{t}</span>)}
-                    </div>
-                  )}
-                  <div className="kb-hit-text"><Hl text={h.text} terms={h.matched ?? []} /></div>
-                </div>
-              ))}
+          {kdTab === 'terms' && (
+            <div className="kd-panel kd-wide">
+              <div className="kd-panel-head"><div><div className="kd-panel-title">检索词</div><div className="kd-panel-sub">查询「{query || '—'}」切分后的词 / 二元组及命中块数</div></div><span className="kd-badge">{kdTerms.length} 词</span></div>
+              <div className="kd-termgrid">
+                {kdTerms.length === 0 && <div className="kb-empty-sm">输入关键词后显示命中词</div>}
+                {kdTerms.map(t => {
+                  const n = hits.filter(h => h.text.toLowerCase().includes(t)).length
+                  return <div key={t} className="kd-termcard"><div className="kd-card-head"><span className="kd-tag">词</span><span className="kd-card-name">{t}</span></div><div className="kd-termnum">{n}<span> 块命中</span></div><div className="kd-card-trend">↑ {hits.length ? Math.round(n / hits.length * 100) : 0}% 覆盖率</div></div>
+                })}
+              </div>
             </div>
-          ) : !activeBase ? (
-            <div className="kb-empty">
-              <BookOpen size={40} strokeWidth={1.2} style={{ opacity: 0.3 }} />
-              <p>{bases.length > 0 ? '从左侧选一个知识库管理文档，或在上方搜索知识库' : '选择或新建一个知识库开始'}</p>
-            </div>
-          ) : (
-            <>
-              {/* 文档拖拽区 */}
-              {/* 分块设置（对本次导入的所有文档生效）*/}
-              <div className="kb-chunk-settings" onClick={e => e.stopPropagation()}>
-                <Settings2 size={13} />
-                <span className="kb-chunk-label">分块</span>
-                <CustomSelect
-                  value={chunkMode}
-                  onChange={v => setChunkMode(v as ChunkMode)}
-                  disabled={ingesting}
-                  aria-label="选择文档切分方式"
-                  className="kb-chunk-select"
-                  options={[
-                    { value: 'auto', label: '自动分段' },
-                    { value: 'heading', label: '按 Markdown 标题' },
-                    { value: 'delim', label: '自定义分隔符' },
-                    { value: 'single', label: '整篇单块' },
-                    { value: 'code', label: '代码结构' },
-                    { value: 'manual', label: '手动点行号' }
-                  ]}
-                />
-                {chunkMode === 'manual' && (
-                  <span className="kb-chunk-hint">拖入单个文件 → 预览里逐对点击行号划块</span>
-                )}
-                {chunkMode !== 'single' && chunkMode !== 'manual' && (
-                  <label {...tip('单块目标字符数（200-4000）')}>
-                    块大小
-                    <input
-                      type="number" min={200} max={4000} step={100}
-                      value={chunkSize}
-                      disabled={ingesting}
-                      onChange={e => setChunkSize(Math.max(200, Math.min(4000, parseInt(e.target.value) || 1000)))}
-                    />
-                  </label>
-                )}
-                {chunkMode === 'delim' && (
-                  <label {...tip('按此字符串切分文档，每段一块，不跨边界合并')}>
-                    分隔符
-                    <input
-                      type="text"
-                      value={chunkDelim}
-                      disabled={ingesting}
-                      onChange={e => setChunkDelim(e.target.value)}
-                      placeholder="如 --- 或 ==="
-                    />
-                  </label>
-                )}
+          )}
+
+          {kdTab === 'manage' && (
+            <div className="kd-panels">
+              <div className="kd-panel">
+                <div className="kd-panel-head"><div><div className="kd-panel-title">导入文档</div><div className="kd-panel-sub">当前库：{activeName || '未选择'}</div></div></div>
+                <div className="kd-chunk">
+                  <Settings2 size={13} />
+                  <span>分块</span>
+                  <CustomSelect
+                    value={chunkMode}
+                    onChange={v => setChunkMode(v as ChunkMode)}
+                    disabled={ingesting}
+                    aria-label="选择文档切分方式"
+                    className="kb-chunk-select"
+                    options={[
+                      { value: 'auto', label: '自动分段' },
+                      { value: 'heading', label: '按 Markdown 标题' },
+                      { value: 'delim', label: '自定义分隔符' },
+                      { value: 'single', label: '整篇单块' },
+                      { value: 'code', label: '代码结构' },
+                      { value: 'manual', label: '手动点行号' }
+                    ]}
+                  />
+                  {chunkMode !== 'single' && chunkMode !== 'manual' && (
+                    <label {...tip('单块目标字符数（200-4000）')}>块大小<input type="number" min={200} max={4000} step={100} value={chunkSize} disabled={ingesting} onChange={e => setChunkSize(Math.max(200, Math.min(4000, parseInt(e.target.value) || 1000)))} /></label>
+                  )}
+                  {chunkMode === 'delim' && (
+                    <label {...tip('按此字符串切分文档')}>分隔符<input type="text" value={chunkDelim} disabled={ingesting} onChange={e => setChunkDelim(e.target.value)} /></label>
+                  )}
+                </div>
+                <div
+                  className={`kd-drop ${dragOver ? 'dragover' : ''}`}
+                  onDragOver={e => { e.preventDefault(); setDragOver(true) }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={handleDrop}
+                  onClick={() => !ingesting && fileInputRef.current?.click()}
+                >
+                  <input ref={fileInputRef} type="file" multiple accept=".txt,.md,.pdf,.docx,.json,.csv,.log,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.go,.rs,.rb,.php,.html,.css,.xml,.yaml,.yml" style={{ display: 'none' }} onChange={handleFileInput} />
+                  {ingesting ? <><Loader2 size={20} className="kb-spin" /><span>{ingestMsg || '正在导入…'}</span></> : <><Upload size={20} /><span>拖入或点击选择文档（txt / md / pdf / docx / 代码）</span></>}
+                </div>
               </div>
 
-              <div
-                className={`kb-dropzone ${dragOver ? 'dragover' : ''}`}
-                onDragOver={e => { e.preventDefault(); setDragOver(true) }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={handleDrop}
-                onClick={() => !ingesting && fileInputRef.current?.click()}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept=".txt,.md,.pdf,.docx,.json,.csv,.log,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.go,.rs,.rb,.php,.html,.css,.xml,.yaml,.yml"
-                  style={{ display: 'none' }}
-                  onChange={handleFileInput}
-                />
-                {ingesting ? (
-                  <><Loader2 size={20} className="kb-spin" /><span>{ingestMsg || '正在导入…'}</span></>
-                ) : (
-                  <><Upload size={20} /><span>拖入或点击选择文档（txt / md / pdf / docx / 代码）</span></>
-                )}
-              </div>
-
-              {/* 本库概括：一个知识库一条，描述下面这批文档整体；模型检索前会先看到它 */}
-              <div className={`kb-summary-card${activeSummary ? ' has-value' : ''}`}>
-                <div className="kb-summary-card-head">
-                  <FileText size={14} className="kb-summary-card-icon" />
-                  <span className="kb-summary-card-title">本库概括</span>
-                  <span className="kb-summary-card-sub">{activeName} · {docs.length} 个文档 · 模型检索前会先看到</span>
-                  {summaryEditing !== activeId && (
-                    <button className="btn btn-ghost btn-sm" onClick={openSummaryEditor}>
-                      {activeSummary ? '编辑' : '填写'}
-                    </button>
-                  )}
+              <div className="kd-panel">
+                <div className="kd-panel-head"><div><div className="kd-panel-title">本库概括</div><div className="kd-panel-sub">模型检索前会先看到；用户手写，不预填</div></div>
+                  {summaryEditing !== activeId && <button className="kd-ghost" onClick={openSummaryEditor}>{activeSummary ? '编辑' : '填写'}</button>}
                 </div>
                 {summaryEditing === activeId ? (
-                  <div className="kb-summary-editor">
-                    <textarea
-                      autoFocus
-                      className="kb-summary-textarea"
-                      value={summaryDraft}
-                      placeholder="用一两句话说明这个知识库里有什么、涉及哪些术语和文档；模型检索前会先看到它，据此挑选关键词…"
-                      onChange={e => setSummaryDraft(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') setSummaryEditing(null)
-                        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void saveSummary() }
-                      }}
-                    />
-                    <div className="kb-summary-editor-foot">
-                      <span className="kb-summary-count">{summaryDraft.length} 字 · 新会话生效</span>
-                      <button className="btn btn-ghost btn-sm" onClick={() => setSummaryEditing(null)}>取消</button>
-                      <button className="btn btn-primary btn-sm" disabled={summarySaving} onClick={() => void saveSummary()}>
-                        {summarySaving ? '保存中…' : '保存'}
-                      </button>
-                    </div>
+                  <div className="kd-summary-editor">
+                    <textarea autoFocus className="kb-summary-textarea" value={summaryDraft} placeholder="用一两句话说明这个知识库里有什么、涉及哪些术语和文档…" onChange={e => setSummaryDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setSummaryEditing(null); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void saveSummary() } }} />
+                    <div className="kd-summary-foot"><span>{summaryDraft.length} 字 · 新会话生效</span><button className="kd-ghost" onClick={() => setSummaryEditing(null)}>取消</button><button className="kd-btn primary" disabled={summarySaving} onClick={() => void saveSummary()}>{summarySaving ? '保存中…' : '保存'}</button></div>
                   </div>
                 ) : (
-                  <div className="kb-summary-preview" {...(activeSummary ? tip(activeSummary) : {})}>
-                    {activeSummary || '还没写概括。写清楚这个库里有哪些主题、术语和文档，模型检索时会据此挑关键词。'}
-                  </div>
+                  <div className="kd-summary">{activeSummary || '还没写概括。写清楚这个库里有哪些主题、术语和文档，模型检索时会据此挑关键词。'}</div>
                 )}
               </div>
 
-              {/* 文档列表（点击行查看内容） */}
-              <div className="kb-doc-list">
-                {docs.length === 0 ? (
-                  <div className="kb-empty-sm">该知识库还没有文档</div>
-                ) : docs.map(d => (
-                  <div key={d.id} className="kb-doc-row" onClick={() => setPreviewDoc(d)} {...tip('点击查看文档内容')}>
-                    <FileText size={15} className="kb-doc-icon" />
-                    {renaming?.kind === 'doc' && renaming.id === d.id ? (
-                      <input
-                        autoFocus
-                        className="kb-input kb-rename-input"
-                        value={renameValue}
-                        onChange={e => setRenameValue(e.target.value)}
-                        onClick={e => e.stopPropagation()}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') commitRename()
-                          if (e.key === 'Escape') setRenaming(null)
-                          e.stopPropagation()
-                        }}
-                      />
-                    ) : (
-                      <span className="kb-doc-name" {...tip(d.name)}>{d.name}</span>
-                    )}
-                    <span className="kb-doc-chunks">
-                      {d.chunkMode && <span className="kb-doc-mode">{d.chunkMode}</span>}
-                      {d.chunkCount} 块 · {formatChars(d.chars)}
-                    </span>
-                    <div className="kb-row-actions" onClick={e => e.stopPropagation()}>
-                      <button className="btn btn-ghost btn-icon kb-row-btn" aria-label="设置定位与关键词" {...tip('设置一句定位、关键词与完整概括')} onClick={() => openDocNavEditor(d)}>
-                        <Settings2 size={12} />
-                      </button>
-                      <button className="btn btn-ghost btn-icon kb-row-btn" aria-label="预览内容" {...tip('预览内容')} onClick={() => setPreviewDoc(d)}>
-                        <Eye size={12} />
-                      </button>
-                      {renaming?.kind !== 'doc' || renaming.id !== d.id ? (
-                        <button className="btn btn-ghost btn-icon kb-row-btn" aria-label="重命名" {...tip('重命名')} onClick={() => startRename('doc', d.id, d.name)}>
-                          <Pencil size={12} />
-                        </button>
-                      ) : (
-                        <button className="btn btn-ghost btn-icon kb-row-btn" aria-label="确认" {...tip('确认')} onClick={() => commitRename()}>
-                          <Check size={13} />
-                        </button>
-                      )}
-                      <button className="btn btn-ghost btn-icon text-danger" aria-label="删除文档" {...tip('删除文档')} onClick={() => handleDeleteDoc(d.id)}>
-                        <X size={13} />
-                      </button>
-                    </div>
+              <div className="kd-panel kd-wide">
+                <div className="kd-panel-head"><div><div className="kd-panel-title">文档</div><div className="kd-panel-sub">共 {docs.length} 个文档 · 已概括 {overview.done}</div></div>
+                  <div className="kd-seg">
+                    <button className={docFilter === 'all' ? 'on' : ''} onClick={() => setDocFilter('all')}>全部</button>
+                    <button className={docFilter === 'done' ? 'on' : ''} onClick={() => setDocFilter('done')}>已概括 {overview.done}</button>
+                    <button className={docFilter === 'todo' ? 'on' : ''} onClick={() => setDocFilter('todo')}>待补充 {docs.length - overview.done}</button>
                   </div>
-                ))}
+                </div>
+                <div className="kd-docrows">
+                  {visibleDocs.length === 0 && <div className="kb-empty-sm">{docs.length === 0 ? '该知识库还没有文档' : '当前筛选下没有文档'}</div>}
+                  {visibleDocs.map(d => (
+                    <div key={d.id} className="kd-docrow" onClick={() => setPreviewDoc(d)} {...tip(d.summaryOneLine ? `${d.name} · ${d.summaryOneLine}` : d.name)}>
+                      <span className="kd-docfile"><FileText size={13} /></span>
+                      {renaming?.kind === 'doc' && renaming.id === d.id ? (
+                        <input autoFocus className="kb-input kd-rename" value={renameValue} onChange={e => setRenameValue(e.target.value)} onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenaming(null); e.stopPropagation() }} />
+                      ) : (
+                        <span className="kd-docname">{d.name}</span>
+                      )}
+                      <span className="kd-docmeta">{d.chunkCount} 块 · {formatChars(d.chars)}</span>
+                      <span className="kd-docactions" onClick={e => e.stopPropagation()}>
+                        <button className="kd-mini" {...tip('设置定位与关键词')} onClick={() => openDocNavEditor(d)}><Settings2 size={12} /></button>
+                        <button className="kd-mini" {...tip('预览内容')} onClick={() => setPreviewDoc(d)}><Eye size={12} /></button>
+                        <button className="kd-mini" {...tip('重命名')} onClick={() => startRename('doc', d.id, d.name)}><Pencil size={12} /></button>
+                        <button className="kd-mini danger" {...tip('删除')} onClick={() => handleDeleteDoc(d.id)}><X size={12} /></button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-
-            </>
+            </div>
           )}
         </div>
       </div>
