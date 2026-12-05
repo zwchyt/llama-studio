@@ -248,7 +248,8 @@ function MsVegaLite({ node }: MsNodeProps<MsCodeBlockNode>) {
 interface MsMathNode { content?: string; raw?: string; loading?: boolean }
 
 function renderKatex(tex: string, displayMode: boolean): string {
-  const src = tex.trim()
+  // 预处理为绕过 isMathLike 补的空组，渲染前去掉：避免它进入可复制的 TeX 源码
+  const src = tex.trim().replace(/\\mathrm\{\}$/, '')
   if (!src) return ''
   try {
     return katex.renderToString(src, { displayMode, throwOnError: false, strict: 'ignore' })
@@ -278,6 +279,29 @@ function renderKatexCached(tex: string, displayMode: boolean): string {
   }
   katexCache.set(key, html)
   return html
+}
+
+/**
+ * 用户消息气泡的纯文本正文：只把 \(...\) / \[...\] 渲染成公式，其余原样返回。
+ * 不解析 Markdown、不识别 $...$（避免误伤金额与自定义标签）；前面已是反斜杠的跳过。
+ */
+export function renderPlainTextMath(text: string): React.ReactNode[] {
+  const out: React.ReactNode[] = []
+  const re = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g
+  let last = 0
+  let key = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > 0 && text[m.index - 1] === '\\') continue
+    if (m.index > last) out.push(<React.Fragment key={key++}>{text.slice(last, m.index)}</React.Fragment>)
+    const tex = m[1] ?? m[2] ?? ''
+    const html = renderKatexCached(tex, m[2] !== undefined)
+    if (html) out.push(<span key={key++} dangerouslySetInnerHTML={{ __html: html }} />)
+    else out.push(<React.Fragment key={key++}>{m[0]}</React.Fragment>)
+    last = m.index + m[0].length
+  }
+  if (last < text.length) out.push(<React.Fragment key={key++}>{text.slice(last)}</React.Fragment>)
+  return out
 }
 
 // KaTeX 在 throwOnError:false 下不抛异常，而是把**源码本身**渲染成红字回显：
@@ -398,11 +422,9 @@ setCustomComponents('ls-hf', {
 const configureMarkdownIt = (md: any): any => md.set({ linkify: true, validateLink: (url: string) => !/^\s*(javascript|vbscript|data):/i.test(url) })
 const CUSTOM_HTML_TAGS: readonly string[] = ['thinking']
 
-// ── 裸 HTML <p> 块降级为空行分隔的普通段落 ──
-// 否则 <p> 会被真实渲染且内部内容重解析出 paragraph-node，造成 <p> 嵌 <p>（React 19 报错）。
-// 围栏/行内代码先遮罩再还原（里面的 <p> 是代码内容），未闭合围栏遮到结尾。
-function stripRawParagraphTags(md: string): string {
-  if (!/<p[\s>]/i.test(md)) return md
+// ── 内容预处理 ──
+// 围栏/行内代码先遮罩再还原（里面的 <p> / \(2n\) 都是代码内容，不能被改写），未闭合围栏遮到结尾。
+function maskCodeSpans(md: string): { masked: string; restore: (s: string) => string } {
   const kept: string[] = []
   const mask = (s: string): string => {
     kept.push(s)
@@ -411,10 +433,35 @@ function stripRawParagraphTags(md: string): string {
   const masked = md
     .replace(/(```+|~~~+)[^\n]*\n[\s\S]*?(?:\n\1[^\n]*(?=\n|$)|$)/g, mask)
     .replace(/`[^`\n]*`/g, mask)
+  return {
+    masked,
+    restore: (s: string) => s.replace(/\u0000K(\d+)\u0000/g, (_m, i: string) => kept[Number(i)] ?? ''),
+  }
+}
+
+// 裸 HTML <p> 块降级为空行分隔的普通段落，否则 <p> 会被真实渲染且内部内容重解析出
+// paragraph-node，造成 <p> 嵌 <p>（React 19 报错）。
+function stripRawParagraphTags(md: string): string {
+  if (!/<p[\s>]/i.test(md)) return md
+  const { masked, restore } = maskCodeSpans(md)
   const transformed = masked
     .replace(/<p(\s[^>]*)?>([\s\S]*?)<\/p>/gi, (_m, _attrs: string | undefined, inner: string) => `\n\n${inner}\n\n`)
     .replace(/<\/?p(\s[^>]*)?>/gi, '')
-  return transformed.replace(/\u0000K(\d+)\u0000/g, (_m, i: string) => kept[Number(i)] ?? '')
+  return restore(transformed)
+}
+
+// `\(2n\)`、`\(0\)` 这类「纯数字或数字加字母」会被 stream-markdown-parser 的 isMathLike
+// 判为非数学（它只认单个字母/pi），随后反斜杠被 Markdown 转义吃掉，页面显示成 (2n)。
+// 在内容末尾补一个空的 \mathrm{} 让判定通过：KaTeX 把它渲染成空组，视觉与原式一致。
+// 不改定界符：混用 \(...\) 与 $...$ 会让前面的 \(...\) 在解析时退化成普通文本。
+// 前面已是转义反斜杠的跳过。
+function normalizeSimpleMathDelimiters(md: string): string {
+  if (!md.includes('\\(')) return md
+  const { masked, restore } = maskCodeSpans(md)
+  const transformed = masked.replace(/\\\((\d+[A-Za-z]+|\d+)\\\)/g, (full: string, tex: string, offset: number, str: string) => (
+    offset > 0 && str[offset - 1] === '\\' ? full : `\\(${tex}\\mathrm{}\\)`
+  ))
+  return restore(transformed)
 }
 
 export type MarkdownVariant = 'chat' | 'chat-preview' | 'agent' | 'hf'
@@ -448,7 +495,7 @@ export const Markdown = React.memo(function Markdown({
   const isDark = useThemeStore(s => s.theme === 'dark')
   return (
     <MarkdownRender
-      content={stripRawParagraphTags(content)}
+      content={stripRawParagraphTags(normalizeSimpleMathDelimiters(content))}
       final={final}
       customId={VARIANT_ID[variant]}
       deferNodesUntilVisible={false}

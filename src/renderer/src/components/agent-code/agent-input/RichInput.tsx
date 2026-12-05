@@ -13,6 +13,7 @@
 //     chips 按出现顺序一一对应 —— 发送时按这个顺序拼回去，顺序天然等于看到的顺序。
 
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
+import katex from 'katex'
 
 /** 胶囊在文本里的占位符（OBJECT REPLACEMENT CHARACTER，编辑器界通用做法） */
 export const CHIP_MARK = '\uFFFC'
@@ -93,6 +94,50 @@ export const CHIP_ICON: Record<ChipKind, string> = {
   code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 8-4 4 4 4M15 8l4 4-4 4"/></svg>',
 }
 
+// ── 输入区公式（光标离开渲染，点进去还原源码）──
+// data-math-tex 存原始定界符文本：serializeIds 据此还原，发送/复制/历史召回都不丢 LaTeX。
+function buildMathNode(tex: string): HTMLElement {
+  const el = document.createElement('span')
+  el.className = 'chat-input-math'
+  el.contentEditable = 'false'
+  el.dataset.mathTex = tex
+  try {
+    el.innerHTML = katex.renderToString(tex.slice(2, -2), {
+      displayMode: tex.startsWith('\\['),
+      throwOnError: false,
+      strict: 'ignore',
+    })
+  } catch {
+    el.textContent = tex
+  }
+  return el
+}
+
+// 把一段纯文本切成「文本节点 / 公式节点」，供外部写入与输入后渲染共用
+function buildTextWithMath(text: string): DocumentFragment {
+  const frag = document.createDocumentFragment()
+  const re = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > 0 && text[m.index - 1] === '\\') continue
+    if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)))
+    frag.appendChild(buildMathNode(m[0]))
+    last = m.index + m[0].length
+  }
+  if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)))
+  return frag
+}
+
+// 光标是否落在该文本节点的 [start, end] 区间内（在公式内部时不渲染，保持可编辑）
+function caretInTextRange(node: Text, start: number, end: number): boolean {
+  const sel = window.getSelection()
+  if (!sel || sel.rangeCount === 0) return false
+  const r = sel.getRangeAt(0)
+  return (r.startContainer === node && r.startOffset >= start && r.startOffset <= end)
+    || (r.endContainer === node && r.endOffset >= start && r.endOffset <= end)
+}
+
 // ── 两套胶囊预览卡的互斥桥 ──
 // 输入框（AgentInputArea）与消息气泡（SentChip）各自渲染预览卡，且都有「离开胶囊
 // 延迟关」的悬停桥；不互斥的话，跨这两套快速移动鼠标时两张卡会短暂并存重叠。
@@ -120,6 +165,12 @@ export function claimChipTip(close: () => void): void {
       if (chipId) {
         ids.push(chipId)
         text += CHIP_MARK
+        return
+      }
+      // 公式节点按原始定界符文本还原，发送/复制的都是用户输入的 LaTeX
+      const mathTex = el.dataset.mathTex
+      if (mathTex !== undefined) {
+        text += mathTex
         return
       }
       if (el.tagName === 'BR') {
@@ -185,6 +236,14 @@ function rangeAt(el: HTMLElement, offset: number): Range {
         if (remaining === 0) { range.setStartAfter(n); done = true; return true }
         continue
       }
+      // 公式节点在文本口径里按原始源码长度计，光标只在节点前后落点
+      if (eln.dataset.mathTex !== undefined) {
+        const len = eln.dataset.mathTex.length
+        if (remaining === 0) { range.setStartBefore(n); done = true; return true }
+        remaining -= len
+        if (remaining === 0) { range.setStartAfter(n); done = true; return true }
+        continue
+      }
       if (walk(n)) return true
     }
     return false
@@ -246,7 +305,7 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
     chipsRef.current = v.chips
     const parts = v.text.split(CHIP_MARK)
     parts.forEach((part, i) => {
-      if (part) el.appendChild(document.createTextNode(part))
+      if (part) el.appendChild(buildTextWithMath(part))
       const chip = v.chips[i]
       if (i < parts.length - 1 && chip) el.appendChild(buildChip(chip))
     })
@@ -305,6 +364,85 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
     pre.setEnd(r.endContainer, r.endOffset)
     return serializeIds(pre.cloneContents()).text.length
   }, [])
+
+  // 点开过公式：等光标离开那段源码后再收起渲染
+  const needsReformatRef = useRef(false)
+
+  // 输入后把光标不在其中的公式渲染成不可编辑节点；偏移按源码计，前后一致
+  const formatMath = useCallback((restoreCaret = true) => {
+    const el = elRef.current
+    if (!el || composingRef.current) return
+    const caret = caretOffset()
+    const texts: Text[] = []
+    const walk = (node: Node): void => {
+      Array.from(node.childNodes).forEach(n => {
+        if (n.nodeType === Node.TEXT_NODE) { texts.push(n as Text); return }
+        if (n.nodeType !== Node.ELEMENT_NODE) return
+        const eln = n as HTMLElement
+        if (eln.dataset.chipId || eln.dataset.mathTex !== undefined) return
+        walk(n)
+      })
+    }
+    walk(el)
+    let changed = false
+    for (const t of texts) {
+      const data = t.data
+      if (!data.includes('\\(') && !data.includes('\\[')) continue
+      const re = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g
+      const frag = document.createDocumentFragment()
+      let last = 0
+      let m: RegExpExecArray | null
+      let replaced = false
+      while ((m = re.exec(data)) !== null) {
+        if (m.index > 0 && data[m.index - 1] === '\\') continue
+        const tex = m[0]
+        if (caretInTextRange(t, m.index, m.index + tex.length)) continue
+        if (m.index > last) frag.appendChild(document.createTextNode(data.slice(last, m.index)))
+        frag.appendChild(buildMathNode(tex))
+        last = m.index + tex.length
+        replaced = true
+      }
+      if (!replaced) continue
+      if (last < data.length) frag.appendChild(document.createTextNode(data.slice(last)))
+      t.replaceWith(frag)
+      changed = true
+    }
+    if (changed) {
+      if (restoreCaret) caretAt(caret)
+      needsReformatRef.current = false
+      resize()
+    }
+  }, [caretOffset, caretAt, resize])
+
+  // 点进公式节点：还原成源码并把光标放到末尾，供继续编辑
+  const revealMath = useCallback((mathEl: HTMLElement) => {
+    const tex = mathEl.dataset.mathTex
+    if (tex === undefined) return
+    const node = document.createTextNode(tex)
+    mathEl.replaceWith(node)
+    const r = document.createRange()
+    r.setStart(node, tex.length)
+    r.collapse(true)
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(r)
+    needsReformatRef.current = true
+    onChange(serialize())
+    resize()
+  }, [onChange, serialize, resize])
+
+  // 点开公式后光标移走：自动把源码重新渲染成公式
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (!needsReformatRef.current) return
+      const el = elRef.current
+      const sel = window.getSelection()
+      if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.getRangeAt(0).startContainer)) return
+      formatMath()
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [formatMath])
 
   const insertChip = useCallback((text: string, kind: ChipKind = 'fold', fixedId?: string, label?: string) => {
     const el = elRef.current
@@ -535,9 +673,25 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
       aria-label={ariaLabel}
       data-placeholder={placeholder}
       spellCheck={false}
-      onInput={() => { if (!composingRef.current) emit() }}
+      // 点进公式：还原成源码供编辑（contenteditable=false 的节点本身不可编辑）
+      onMouseDown={(e) => {
+        const mathEl = (e.target as HTMLElement)?.closest?.('[data-math-tex]') as HTMLElement | null
+        if (mathEl && elRef.current?.contains(mathEl)) {
+          e.preventDefault()
+          revealMath(mathEl)
+        }
+      }}
+      onInput={() => {
+        if (composingRef.current) return
+        emit()
+        formatMath()
+      }}
       // 失焦时记住光标位置：拖文件回来后 restoreCaret 据此还原，光标不会跑到最前面
-      onBlur={() => { lastCaretRef.current = caretOffset() }}
+      onBlur={() => {
+        lastCaretRef.current = caretOffset()
+        // 点开公式后直接点到别处：失焦时也把源码收起成公式
+        if (needsReformatRef.current) formatMath(false)
+      }}
       // 组字期间不 emit，data-empty 不会更新，占位伪元素会把组字文字顶到提示后面
       onCompositionStart={() => {
         composingRef.current = true

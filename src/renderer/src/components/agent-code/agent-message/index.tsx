@@ -24,7 +24,7 @@ import { UserMessageFullText } from './UserMessageFullText'
 import { ImagePill } from '../utils/ImagePill'
 import { CHIP_ICON, claimChipTip, type ChipKind } from '../agent-input/RichInput'
 import { splitByImageMarkers } from '../utils/imageMarker'
-import { Markdown } from '../../../markdown/markstream'
+import { Markdown, renderPlainTextMath } from '../../../markdown/markstream'
 import { MermaidCard, parseContentToBlocks } from '../../../mermaid'
 import { ChartCard } from '../../../recharts'
 import { SvgCard } from '../../../svg/SvgCard'
@@ -358,7 +358,7 @@ export const UserMessageEntry = React.memo(function UserMessageEntry({ content, 
       {restImages.length > 0 && bodyText ? ' ' : null}
       {bodySegments
         ? bodySegments.segs.map((seg, i) => {
-          if (seg.kind === 'text') return <React.Fragment key={`t-${i}`}>{seg.text}</React.Fragment>
+          if (seg.kind === 'text') return <React.Fragment key={`t-${i}`}>{renderPlainTextMath(seg.text)}</React.Fragment>
           if (seg.kind === 'image') {
             return <ImagePill key={`img-${i}`} name={seg.att.name} src={srcOf(seg.att)} onClick={openOf(seg.att)} />
           }
@@ -372,7 +372,7 @@ export const UserMessageEntry = React.memo(function UserMessageEntry({ content, 
           }
           return <SentChip key={`chip-${i}`} label={seg.label} text={seg.text} kind={seg.chipKind} onOpen={onOpenText} />
         })
-        : bodyText}
+        : renderPlainTextMath(bodyText)}
     </>
   )
   const restFiles = bodySegments ? bodySegments.restFiles : files
