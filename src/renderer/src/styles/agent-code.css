@@ -9593,6 +9593,26 @@ html.theme-dark .agent-img-pill {
   justify-content: center;
   padding: 32px;
   cursor: zoom-out;
+  /* 入场：遮罩淡入，避免整块「啪」地出现（图层在上，不存在切页闪白问题） */
+  animation: lightbox-fade .16s ease-out;
+}
+
+@keyframes lightbox-fade {
+  from { opacity: 0; }
+}
+
+/* 图片从略小放大到原尺寸 = 「上浮到中间」的观感 */
+@keyframes lightbox-pop {
+  from { opacity: 0; transform: scale(.94); }
+}
+
+/* 会话区内放大层（portal 到 .agent-code-chat）：绝对定位铺满会话区，不盖导航栏和右侧面板。
+   该容器自带 position:relative + overflow:hidden，遮罩天然被裁在会话区边界内；
+   用绝对定位还顺带绕开了「工具卡祖先带 transform 会把 fixed 包含块改小」的坑。 */
+.user-msg-lightbox.contained {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
 
 /* 深色主题：同构地换成深色渐变蒙版，避免深色界面里突然闪一块白 */
@@ -9607,6 +9627,7 @@ html.theme-dark .user-msg-lightbox {
   object-fit: contain;
   /* 浅色蒙版下截图没有边界感，补一圈描边把图框出来 */
   border: 1px solid var(--border-strong);
+  animation: lightbox-pop .22s cubic-bezier(.2, .8, .3, 1);
 }
 
 /* ── 用户消息里的文件附件卡片（PDF / DOCX / txt / 代码…，两个模式都渲染）──

@@ -81,6 +81,13 @@ function isRegularMainView(v: ViewKey): boolean {
   return !GROUPED_VIEWS.has(v) && v !== 'settings' && v !== 'llama' && v !== 'agent-code'
 }
 
+/**
+ * decode 速率连续为 0 的帧数（250ms/帧）。超过 4 秒就停止追加，让最后一轮的波形
+ * 原地保留；短暂停顿仍 forward-fill，避免曲线被切碎。
+ */
+const DECODE_IDLE_FREEZE_FRAMES = 16
+const decodeIdleFrames = new Map<string, number>()
+
 export default function App() {
   const chatUrl = initChatUrl
 
@@ -390,7 +397,7 @@ function AppMain() {
           const st = useStore.getState()
           if (st.cards.find(c => c.template.id === card.template.id)?.status !== 'running') return
           st.setCardStatus(card.template.id, 'idle')
-          st.clearModelMetrics(card.template.id)
+          // 指标保留到最后读数，停机不清空；下次启动由计数器回退自动归零重置
           if (ep?.kind === 'local-port') void window.api.detachEndpoint(card.template.id).catch(() => { })
           notify(why, 'error')
         }
@@ -610,17 +617,57 @@ function AppMain() {
     }
   }, [])
 
+  // 把超长序列从头均匀抽稀到一半，保留整体形状、不砍尾部（曲线不会往左消失）
+  function thin(hist: number[]): number[] {
+    const out: number[] = []
+    for (let i = 0; i < hist.length; i += 2) {
+      const p = hist[i]
+      if (p !== undefined) out.push(p)
+    }
+    return out
+  }
+
+  // 累计序列：单调不减，只追加；计数器归零（进程重启）时清空重来。
+  function appendCumulative(hist: number[] | undefined, value: number, maxLen = 60): number[] {
+    const prev = Array.isArray(hist) ? hist : []
+    const last = prev.length ? prev[prev.length - 1] : undefined
+    if (last !== undefined && value < last) return [value]
+    if (last !== undefined && value === last) return prev
+    const next = [...prev, value]
+    return next.length <= maxLen ? next : [...thin(next), value]
+  }
+
+  // 瞬时速率波浪序列：每帧都收，空闲帧的 0 用上一个有效速率填充（forward fill），
+  // 数字冻结不归零、曲线一直有点可画。maxLen 控制保留的历史窗口。
+  function appendWave(hist: number[] | undefined, value: number, maxLen = 60): number[] {
+    if (!isFinite(value)) return Array.isArray(hist) ? hist : []
+    const prev = Array.isArray(hist) ? hist : []
+    let lastValid = 0
+    for (let i = prev.length - 1; i >= 0; i--) {
+      const v = prev[i]
+      if (v !== undefined && v > 0) { lastValid = v; break }
+    }
+    const point = value > 0 ? value : lastValid
+    if (point <= 0) return prev // 从未产生过有效速率，不画
+    const next = [...prev, point]
+    return next.length <= maxLen ? next : [...thin(next), point]
+  }
+
   function sanitizeMetricsPayload(raw: Record<string, unknown>): Record<string, unknown> | null {
     const id = raw.id
     if (typeof id !== 'string' && typeof id !== 'number') return null
     const out: Record<string, unknown> = { id }
-    if (raw.decodeTokS !== undefined) {
-      if (typeof raw.decodeTokS === 'number') out.decodeTokS = raw.decodeTokS
-      else if (Array.isArray(raw.decodeTokS) && raw.decodeTokS.every(v => typeof v === 'number')) out.decodeTokS = raw.decodeTokS
-    }
+    if (typeof raw.decodeTokS === 'number' && isFinite(raw.decodeTokS)) out.decodeTokS = raw.decodeTokS
+    else if (Array.isArray(raw.decodeTokS) && raw.decodeTokS.every(v => typeof v === 'number')) out.decodeTokS = raw.decodeTokS
+    // 进程级累计计数器：单调不减，前端据此画从零增长、不左移消失的曲线
+    if (typeof raw.decodeTokensTotal === 'number') out.decodeTokensTotal = raw.decodeTokensTotal
+    if (typeof raw.requestsTotal === 'number') out.requestsTotal = raw.requestsTotal
+    // 进程平均速率：counter 相除，>0 才收，避免空闲帧把读数冲成 0
+    if (typeof raw.decodeTokSAvg === 'number' && isFinite(raw.decodeTokSAvg) && raw.decodeTokSAvg > 0) out.decodeTokSAvg = raw.decodeTokSAvg
     // TTFT: accept any positive number (estimated from nPromptTokens / prefillTokS)
     if (typeof raw.ttftMs === 'number' && raw.ttftMs > 0) out.ttftMs = raw.ttftMs
-    if (typeof raw.prefillTokS === 'number') out.prefillTokS = raw.prefillTokS
+    // 0 视为空闲/无效，丢弃以冻结上一次有效读数（停机/对话结束数字不归零）
+    if (typeof raw.prefillTokS === 'number' && isFinite(raw.prefillTokS) && raw.prefillTokS > 0) out.prefillTokS = raw.prefillTokS
     if (raw.reqPerSec !== undefined) {
       if (typeof raw.reqPerSec === 'number') out.reqPerSec = raw.reqPerSec
       else if (Array.isArray(raw.reqPerSec) && raw.reqPerSec.every(v => typeof v === 'number')) out.reqPerSec = raw.reqPerSec
@@ -652,28 +699,67 @@ function AppMain() {
       if (d.decodeTokS !== undefined) {
         const rawVal = d.decodeTokS
         if (Array.isArray(rawVal)) {
-          if (rawVal.length > 0) {
-            partial.decodeTokS = rawVal.slice(-30)
-          }
+          if (rawVal.length > 0) partial.decodeTokS = rawVal.slice(-30)
         } else {
           const existing = useStore.getState().modelMetrics[mid]
           const hist = Array.isArray(existing?.decodeTokS) ? (existing!.decodeTokS as unknown[]) : []
           partial.decodeTokS = [...hist, rawVal].slice(-30)
         }
       }
-      if (d.ttftMs !== undefined) partial.ttftMs = d.ttftMs as number
-      if (d.prefillTokS !== undefined) partial.prefillTokS = d.prefillTokS as number
+      // 瞬时速率写进波浪序列（250ms 差分）；0 表示空闲，交给下面的冻结逻辑处理
+      if (d.decodeTokS !== undefined) {
+        const rate = Array.isArray(d.decodeTokS)
+          ? (d.decodeTokS[d.decodeTokS.length - 1] as number | undefined)
+          : (d.decodeTokS as number)
+        if (typeof rate === 'number') {
+          // 空闲超过 4 秒就停止追加：曲线原地冻结、保留最后一轮的波形，
+          // 不再被同一个值一路 forward-fill 冲成平线。
+          const idle = rate > 0 ? 0 : (decodeIdleFrames.get(mid) ?? 0) + 1
+          decodeIdleFrames.set(mid, idle)
+          if (idle <= DECODE_IDLE_FREEZE_FRAMES) {
+            const existing = useStore.getState().modelMetrics[mid]
+            partial.decodeWave = appendWave(existing?.decodeWave, rate)
+          }
+        }
+      }
+      if (d.decodeTokensTotal !== undefined) {
+        const existing = useStore.getState().modelMetrics[mid]
+        // 计数器回退 = 进程重启：只让累计序列重来。速率曲线是另一回事，历史依然有效，
+        // 一并清空只会让它「对话结束后无故消失」，所以这里不动 decodeWave。
+        partial.decodeTokensTotal = appendCumulative(existing?.decodeTokensTotal, d.decodeTokensTotal as number)
+      }
+      if (d.decodeTokSAvg !== undefined) partial.decodeTokSAvg = d.decodeTokSAvg as number
+      if (d.ttftMs !== undefined) {
+        partial.ttftMs = d.ttftMs as number
+        // 每轮对话的首 token 耗时写进序列画折线；值未变不追加，避免轮询重复点堆积
+        const existing = useStore.getState().modelMetrics[mid]
+        const hist = Array.isArray(existing?.ttftWave) ? existing!.ttftWave : []
+        if (hist.length === 0 || hist[hist.length - 1] !== d.ttftMs) {
+          partial.ttftWave = appendWave(hist, d.ttftMs as number, 12) // 3 秒历史（250ms × 12）
+        }
+      }
+      if (d.prefillTokS !== undefined) {
+        partial.prefillTokS = d.prefillTokS as number
+        // Prefill 速率写进序列画折线；值未变不追加，避免轮询重复点堆积
+        const existing = useStore.getState().modelMetrics[mid]
+        const hist = Array.isArray(existing?.prefillWave) ? existing!.prefillWave : []
+        if (hist.length === 0 || hist[hist.length - 1] !== d.prefillTokS) {
+          partial.prefillWave = appendWave(hist, d.prefillTokS as number)
+        }
+      }
       if (d.reqPerSec !== undefined) {
         const rawVal = d.reqPerSec
         if (Array.isArray(rawVal)) {
-          if (rawVal.length > 0) {
-            partial.reqPerSec = rawVal.slice(-30)
-          }
+          if (rawVal.length > 0) partial.reqPerSec = rawVal.slice(-30)
         } else {
           const existing = useStore.getState().modelMetrics[mid]
           const hist = Array.isArray(existing?.reqPerSec) ? (existing!.reqPerSec as unknown[]) : []
           partial.reqPerSec = [...hist, rawVal].slice(-30)
         }
+      }
+      if (d.requestsTotal !== undefined) {
+        const existing = useStore.getState().modelMetrics[mid]
+        partial.requestsTotal = appendCumulative(existing?.requestsTotal, d.requestsTotal as number)
       }
       if (d.cpuUsage !== undefined) partial.cpuUsage = d.cpuUsage as number | null
       if (d.pid !== undefined) partial.pid = d.pid as number

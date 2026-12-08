@@ -1369,6 +1369,18 @@ function startParallelDownload(
 
 let metricsPollingEnabled = true
 let metricsInterval: ReturnType<typeof setInterval> | null = null
+// 高频轻量通道：只拉 /slots + /metrics 两个本地端点，用计数差算出瞬时速率。
+// 与 2s 全量通道分开，避免把 GPU / CPU 那些秒级采样拖进快节奏。
+let fastMetricsInterval: ReturnType<typeof setInterval> | null = null
+const FAST_METRICS_MS = 250
+const lastFastDecode = new Map<string, { tokens: number; seconds: number; nDecode: number; promptTokens: number; promptSeconds: number; time: number }>()
+// 槽级 n_decoded 基线：/slots 的 n_decoded 是逐 token 递增的实时计数，用它做 250ms
+// 差分才是真正的瞬时速率。/metrics 的 tokens_predicted_* 在本机构建(b10545)里只在
+// 任务结束才刷新（实测整轮生成纹丝不动、结束时一次 +64），拿它差分会让曲线在生成
+// 期间恒为 0、只剩一条平线，对话结束后才跳一下。
+const lastSlotDecode = new Map<string, { n: number; time: number }>()
+/** 聊天流里实测的首 token 耗时，比 2s 轮询的估算更准，优先展示 */
+const lastRealTtft = new Map<string, number>()
 // 最近一次成功估算的 TTFT（ms）：ttft 仅能在 prefill 进行中的瞬时计算，
 // 轮询间隔容易错过窗口，这里记住最后值供后续采集持续携带展示
 let lastTtft = new Map<string, number>()
@@ -4968,6 +4980,122 @@ export function registerIpcHandlers(): void {
     } catch { return null }
   }
 
+  // 高频轻量广播：250ms 一次，只取 /slots 的瞬时态和 /metrics 的计数差分。
+  // 不碰 GPU / CPU 那些秒级通道，也不调用较重的 collectMetrics。
+  async function broadcastFastMetrics(): Promise<void> {
+    // 清理已停止模型的基线：否则同名模型下次启动会拿旧计数算出错误速率
+    for (const id of lastFastDecode.keys()) if (!runningProcesses.has(id)) lastFastDecode.delete(id)
+    for (const id of lastRealTtft.keys()) if (!runningProcesses.has(id)) lastRealTtft.delete(id)
+    for (const id of lastSlotDecode.keys()) if (!runningProcesses.has(id)) lastSlotDecode.delete(id)
+    if (runningProcesses.size === 0) return
+    const now = Date.now()
+    for (const [id, { proc, port }] of runningProcesses) {
+      if (proc && proc.pid === undefined) continue
+      try {
+        const [rawSlots, rawMetrics] = await Promise.all([
+          httpGetText(`http://127.0.0.1:${port}/slots`).catch(() => ''),
+          httpGetText(`http://127.0.0.1:${port}/metrics`).catch(() => '')
+        ])
+        const payload: Record<string, unknown> = { id, lastUpdated: now }
+        const slots = rawSlots ? tryParseJson(rawSlots) : null
+        // 本轮是否读到槽级 n_decoded：读到就以它为准，不再退回 /metrics 差分
+        let slotCounterSeen = false
+        if (slots && Array.isArray(slots) && slots.length > 0) {
+          type SlotMetrics = {
+            n_ctx?: number; n_prompt_tokens?: number; n_prompt_tokens_cache?: number
+            next_token?: Array<{ n_decoded?: number }>; params?: { n_predict?: number }
+          }
+          const s = (slots as SlotMetrics[]).reduce(
+            (best, cur) => ((cur.n_prompt_tokens ?? 0) > (best.n_prompt_tokens ?? 0) ? cur : best),
+            (slots as SlotMetrics[])[0]!
+          )
+          if (s.n_ctx !== undefined) payload.nCtx = s.n_ctx
+          if (s.n_prompt_tokens !== undefined) payload.nPromptTokens = s.n_prompt_tokens
+          if (s.n_prompt_tokens_cache !== undefined && s.n_prompt_tokens_cache > 0) payload.nPromptTokensCache = s.n_prompt_tokens_cache
+          if (s.next_token?.[0]?.n_decoded !== undefined) payload.nDecoded = s.next_token[0].n_decoded
+          if (s.params?.n_predict !== undefined) payload.nPredict = s.params.n_predict
+        }
+        // 瞬时 decode 速率首选槽级差分：n_decoded 逐 token 递增，250ms 窗口内必有增量，
+        // 曲线才能像实时读数一样连续波动
+        if (typeof payload.nDecoded === 'number') {
+          slotCounterSeen = true
+          const prevSlot = lastSlotDecode.get(id)
+          const dtSlot = prevSlot ? (now - prevSlot.time) / 1000 : 0
+          if (prevSlot && dtSlot > 0 && payload.nDecoded >= prevSlot.n) {
+            payload.decodeTokS = (payload.nDecoded - prevSlot.n) / dtSlot
+          }
+          // 计数回退 = 新一轮请求开始（槽内 n_decoded 归零）：本帧不产速率，只更新基线。
+          // 也不退回 /metrics 差分 —— 那是整轮平均值，会造出「对话结束时跳一下」的假尖峰。
+          lastSlotDecode.set(id, { n: payload.nDecoded, time: now })
+        }
+        if (rawMetrics) {
+          const prom = parsePrometheusMetrics(rawMetrics)
+          // 兼容两代指标名：新构建 tokens_predicted_total + tokens_predicted_seconds_total，
+          // 旧构建直接给 predicted_tokens_seconds（本身即速率）。只认新名会让旧构建恒为 0。
+          const predTok = prom['llamacpp:tokens_predicted_total']
+          const predSec = prom['llamacpp:tokens_predicted_seconds_total']
+          const legacyRate = prom['llamacpp:predicted_tokens_seconds']
+          const nDecode = prom['llamacpp:n_decode_total']
+          const promptTok = prom['llamacpp:prompt_tokens_total']
+          const promptSec = prom['llamacpp:prompt_seconds_total']
+          // 累计总量：进程级单调计数器，前端据此画「从零增长、不左移消失」的曲线。
+          // 停机/对话结束不再广播，前端保留最后读数；进程重启后计数器归零，前端据此重置。
+          if (typeof predTok === 'number') payload.decodeTokensTotal = predTok
+          if (typeof nDecode === 'number') payload.requestsTotal = nDecode
+          // 进程平均 decode 速率：两个端点 counter 直接相除（tokens_predicted_total /
+          // tokens_predicted_seconds_total），不是瞬时差分、也不是估算。counter 单调，
+          // 空闲时不归零，稳定反映整段进程的平均吞吐。
+          if (typeof predTok === 'number' && typeof predSec === 'number' && predSec > 0) {
+            payload.decodeTokSAvg = predTok / predSec
+          }
+          const prev = lastFastDecode.get(id)
+          if (prev) {
+            const dt = (now - prev.time) / 1000
+            if (dt > 0) {
+              // 兜底：只有读不到槽级 n_decoded（如接管端点 / 非 llama.cpp 后端）才走计数差分
+              if (!slotCounterSeen) {
+                if (typeof predTok === 'number' && typeof predSec === 'number' && predSec > prev.seconds && predTok >= prev.tokens) {
+                  // 新构建：token 增量 / 耗时增量
+                  payload.decodeTokS = (predTok - prev.tokens) / (predSec - prev.seconds)
+                } else if (typeof predTok === 'number' && predTok >= prev.tokens) {
+                  payload.decodeTokS = (predTok - prev.tokens) / dt
+                } else if (typeof legacyRate === 'number') {
+                  payload.decodeTokS = legacyRate
+                }
+              }
+              // 请求速率：沿用 n_decode_total 差分口径，只是窗口从 2s 缩到 250ms
+              if (typeof nDecode === 'number' && nDecode >= prev.nDecode) payload.reqPerSec = (nDecode - prev.nDecode) / dt
+              // Prefill 瞬时速率：prompt_tokens_total 的 counter 增量 / 墙钟 dt。
+              // prefill 是短脉冲，若用 counter 秒做分母会被「promptSec 必须增长」的硬条件
+              // 挡掉大部分帧、只剩一条直线；改墙钟分母后每帧都发，脉冲期间连续采到多个
+              // 不同值，曲线才有波动。空闲帧 Δtokens=0 算出 0，前端已过滤以冻结读数。
+              if (typeof promptTok === 'number' && promptTok >= prev.promptTokens) {
+                payload.prefillTokS = (promptTok - prev.promptTokens) / dt
+              }
+            }
+          } else if (!slotCounterSeen && typeof legacyRate === 'number') {
+            // 首帧还没有差分基线，旧构建先给速率本身，避免开头几帧空白
+            payload.decodeTokS = legacyRate
+          }
+          lastFastDecode.set(id, {
+            tokens: typeof predTok === 'number' ? predTok : 0,
+            seconds: typeof predSec === 'number' ? predSec : 0,
+            nDecode: typeof nDecode === 'number' ? nDecode : 0,
+            promptTokens: typeof promptTok === 'number' ? promptTok : 0,
+            promptSeconds: typeof promptSec === 'number' ? promptSec : 0,
+            time: now
+          })
+        }
+        // 实测 TTFT 优先于 2s 轮询的估算值
+        const realTtft = lastRealTtft.get(id)
+        if (realTtft !== undefined) payload.ttftMs = realTtft
+        BrowserWindow.getAllWindows().forEach(win => {
+          if (!win.isDestroyed()) win.webContents.send('metrics-update', payload)
+        })
+      } catch { }
+    }
+  }
+
   async function broadcastMetrics(): Promise<void> {
     const gpuReady = refreshGpuData()
     const sysCpu = getSystemCpuUsage()
@@ -5001,6 +5129,18 @@ export function registerIpcHandlers(): void {
       try {
         const payload = await collectMetrics(id, port, proc?.pid)
         if (proc?.pid !== undefined) payload.pid = proc.pid
+        // 这些瞬时态已有 250ms 快通道负责，2s 通道不再重复发：
+        // 两组值算法不同（累计平均 vs 短窗差分），同时发会互相覆盖、还会让历史序列混进重复点。
+        delete payload.decodeTokS
+        delete payload.reqPerSec
+        delete payload.prefillTokS // Prefill 瞬时速率同样交给 250ms 快通道，避免累计平均覆盖
+        delete payload.nCtx
+        delete payload.nPromptTokens
+        delete payload.nPromptTokensCache
+        delete payload.nDecoded
+        delete payload.nPredict
+        // TTFT：实测值优先，没测到才用本轮估算
+        if (lastRealTtft.has(id)) payload.ttftMs = lastRealTtft.get(id)
         BrowserWindow.getAllWindows().forEach(win => {
           if (!win.isDestroyed()) win.webContents.send('metrics-update', payload)
         })
@@ -5009,6 +5149,8 @@ export function registerIpcHandlers(): void {
   }
 
   function startMetricsInterval(): void {
+    // 250ms 轻量通道：吞吐 / 请求速率 / 生成进度等瞬时态
+    if (!fastMetricsInterval) fastMetricsInterval = setInterval(() => { void broadcastFastMetrics() }, FAST_METRICS_MS)
     if (metricsInterval) return
     // 2s 全量广播：GPU/CPU/缓存命中/预填进度等面板数据（collectMetrics 较重，
     // 过短的周期会让数据流被单轮耗时阻塞）。
@@ -5032,6 +5174,10 @@ export function registerIpcHandlers(): void {
   })
 
   function stopMetricsInterval(): void {
+    if (fastMetricsInterval) {
+      clearInterval(fastMetricsInterval)
+      fastMetricsInterval = null
+    }
     if (metricsInterval) {
       clearInterval(metricsInterval)
       metricsInterval = null
@@ -5572,6 +5718,14 @@ export function registerIpcHandlers(): void {
               // 记录首 token 时间（content 或 reasoning 均算首 token）
               if ((content || reasoning) && firstTokenTime === null) {
                 firstTokenTime = Date.now() - streamStartTime
+                // 实测 TTFT 立刻写入监控通道：不用等 2s 轮询去猜 prefill 窗口
+                if (firstTokenTime > 0) {
+                  for (const [mid, entry] of runningProcesses) {
+                    if (entry.port !== port) continue
+                    lastRealTtft.set(mid, firstTokenTime)
+                    break
+                  }
+                }
               }
 
               // reasoning_content → 包裹在 <think> 标签中，以便前端折叠显示

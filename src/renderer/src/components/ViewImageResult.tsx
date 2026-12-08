@@ -10,6 +10,7 @@
 //   ① 图片 —— 图片本体，右上角给体积；点图放大走全屏遮罩层
 //   ② 结果 —— 工具返回的全部字段摊成统一横向键值行（path / bytes 已在头部与①里，不重复）
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import ToolResultRows, { RawResultFallback, buildResultRows, parseResultObject } from './ToolResultRows'
 import { formatBytes } from '../utils/format'
 import { useBubbleTip } from './useBubbleTip'
@@ -25,6 +26,9 @@ export default function ViewImageResult({ result }: { result?: string }) {
   const [src, setSrc] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [zoomed, setZoomed] = useState(false)
+  // 放大层挂到会话区容器（理由同 BrowserScreenshotResult）：需求是在会话区内居中放大，
+  // 不是盖住整个应用窗口；同时绕开工具卡祖先 transform 把 fixed 包含块改小的问题。
+  const [zoomHost, setZoomHost] = useState<{ el: HTMLElement; contained: boolean } | null>(null)
   // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；return 里放一次 {tipNode}）
   const { tipHandlers: tip, tipNode } = useBubbleTip()
 
@@ -62,7 +66,14 @@ export default function ViewImageResult({ result }: { result?: string }) {
               className="agent-tool-shot-img agent-tool-img-view"
               alt="查看的图片"
               {...tip('点击放大')}
-              onClick={(e) => { e.stopPropagation(); setZoomed(true) }}
+              onClick={(e) => {
+                e.stopPropagation()
+                const chat = (e.currentTarget as HTMLElement).closest('.agent-code-chat')
+                setZoomHost(chat
+                  ? { el: chat as HTMLElement, contained: true }
+                  : { el: document.body, contained: false })
+                setZoomed(true)
+              }}
             />
           ) : (
             <div className="agent-tool-shot-loading">{err ? `图片读取失败：${err}` : '读取图片…'}</div>
@@ -75,10 +86,16 @@ export default function ViewImageResult({ result }: { result?: string }) {
         </div>
         <ToolResultRows rows={rows} />
       </div>
-      {zoomed && src && (
-        <div className="user-msg-lightbox" onClick={() => setZoomed(false)} {...tip('点击任意处关闭')}>
+      {/* 放大层：portal 到会话区容器，绝对定位铺满它（理由同 BrowserScreenshotResult） */}
+      {zoomed && src && zoomHost && createPortal(
+        <div
+          className={`user-msg-lightbox${zoomHost.contained ? ' contained' : ''}`}
+          onClick={(e) => { e.stopPropagation(); setZoomed(false) }}
+          {...tip('点击任意处关闭')}
+        >
           <img src={src} alt="查看的图片" />
-        </div>
+        </div>,
+        zoomHost.el
       )}
     </>
   )

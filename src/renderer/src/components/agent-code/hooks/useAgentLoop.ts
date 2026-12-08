@@ -452,14 +452,11 @@ export function useAgentLoop({
     // 避免「流式数字 → 完成数字」回退跳变。
     type LiveSeg = { kind: 'tools'; ids: string[]; startMs: number; durationMs?: number } | ThinkLiveSeg | TextLiveSeg
     const liveSegs: LiveSeg[] = []
-    // 最终正文段：正文通道（思考/工具之后）的首个 text 段标记为 final，后续增量追加到它；
-    // 出现新思考或工具调用说明那段只是过程正文，立即降级，由下一段正文接任。
-    let finalSeg: TextLiveSeg | null = null
-    const demoteFinal = (): void => {
-      if (!finalSeg) return
-      finalSeg.final = false
-      finalSeg = null
-    }
+    // 当前打开的正文段。段本身不区分「过程正文 / 最终正文」——那要等整轮结束才知道：
+    // 最后一批工具之后的正文才是最终正文，之前的都是过程正文（留在链内）。
+    // 工具声明会把它关掉（curTextSeg = null），后续正文另起一段；否则不同阶段的文字会
+    // 挤进同一个段，被整体当成最终正文提到链外，过程正文就跑到链外去了。
+    let curTextSeg: TextLiveSeg | null = null
     // 当前打开的思考段引用：用引用而非「最后一个段」定位——thinking_end 可能迟到于
     // 工具声明（工具段已插入），close 时按引用定格，不受中间插入影响
     // （此前按 last 定格：首段思考后紧跟工具时永远定不到格，首个思考过程无时间统计的根因）。
@@ -482,12 +479,29 @@ export function useAgentLoop({
         : s.kind === 'think'
           ? { kind: 'think', content: s.content, ...(s.durationMs != null ? { durationMs: s.durationMs } : {}) }
           : { kind: 'text', content: s.content, ...(s.final !== undefined ? { final: s.final } : {}) })
+    // 整轮收尾才定「谁是最终正文」：最后一批工具之后的最后一个非空正文段是最终正文，
+    // 其余一律过程正文（final: false，渲染层收进思考链）。流式期间不猜——模型在工具前后
+    // 都会吐正文，位置才是事实，「第一个 text_delta 就是最终正文」那条假设在工具循环里必错。
+    const finalizeTextSegs = (): void => {
+      let lastToolsIdx = -1
+      for (let i = liveSegs.length - 1; i >= 0; i--) {
+        if (liveSegs[i]!.kind === 'tools') { lastToolsIdx = i; break }
+      }
+      let finalIdx = -1
+      for (let i = liveSegs.length - 1; i > lastToolsIdx; i--) {
+        const s = liveSegs[i]!
+        if (s.kind === 'text' && s.content.trim() !== '') { finalIdx = i; break }
+      }
+      for (let i = 0; i < liveSegs.length; i++) {
+        const s = liveSegs[i]!
+        if (s.kind === 'text') s.final = i === finalIdx
+      }
+    }
     // 结构化事件驱动（经 piAgentAdapter 已把 <think> 标签从传输层剥离）：
     // thinking_* 直接操作 think 段，text_delta 为纯文本增量；思考段仍按原语义在
     // content/streamedText 里重构成成对 <think>...</think>（兼容 parseThinkSegments）。
     const openThinking = (): void => {
       if (thinkOpen) return
-      demoteFinal()
       const seg: ThinkLiveSeg = { kind: 'think', content: '', startMs: Date.now() }
       liveSegs.push(seg)
       curThinkSeg = seg
@@ -519,15 +533,15 @@ export function useAgentLoop({
       // 思考闭合：思考结束（后续若无新思考增量，思考块收起不转圈）
       setThinkDone(true)
     }
-    // 纯文本增量：正文通道的增量直接落到 final 段；不解析 <think> 标签
+    // 纯文本增量：正文通道的增量落到「当前正文段」；不解析 <think> 标签
     const appendTextDelta = (delta: string): void => {
       if (thinkOpen) closeThinking()
-      if (finalSeg) {
-        finalSeg.content += delta
+      if (curTextSeg) {
+        curTextSeg.content += delta
       } else {
-        const seg: TextLiveSeg = { kind: 'text', content: delta, final: true }
+        const seg: TextLiveSeg = { kind: 'text', content: delta }
         liveSegs.push(seg)
-        finalSeg = seg
+        curTextSeg = seg
       }
       streamedText += delta
       // 正文出现：思考已结束（Reasonix 同款语义：text 增量闭合推理）
@@ -619,8 +633,6 @@ export function useAgentLoop({
         // 工具声明 = 思考链阶段到此为止：立即定格未闭合的思考段（pi 的 thinking_end
         // 可能迟到于工具声明；否则工具执行期间头部思考总时间因未定格而消失/回退）
         closeOpenThink()
-        // 工具出现在正文之后：那段正文只是过程说明，降级回链内
-        demoteFinal()
         // 幂等合并：toolcall_start（参数流式开始）先创建卡（args 空 → 显示「参数生成中」），
         // toolcall_end（参数完整）再更新 args；同一工具只保留一张卡、一个工具段。
         let tIdx = toolCalls.findIndex(t => t.id === tc.id)
@@ -640,6 +652,9 @@ export function useAgentLoop({
           curToolIds = [lastTc.id]
           liveSegs.push({ kind: 'tools', ids: curToolIds, startMs: Date.now() })
         }
+        // 工具声明到达 = 之前累积的正文到此为止：关掉当前正文段，
+        // 之后若模型再吐正文，会另起一段（那段才可能是最终正文）
+        curTextSeg = null
         textSinceLastTool = false
         // 计划面板同步（与 legacy 一致）：TodoWrite 调用后更新待办清单
         if (tc.name === 'TodoWrite') {
@@ -842,6 +857,8 @@ export function useAgentLoop({
       // 这段等待里会继续涨，closeOpenThink 定格进 durationMs 的数字也会被同样污染。
       setStreaming(false)
       closeOpenThink()
+      // 整轮结束：按真实时间线给正文段打 final 标记（最后一批工具之后的最后一个非空段）
+      finalizeTextSegs()
       // 定格本轮总耗时：头部时间在流式期间走的是「发出请求 → 现在」的连续墙钟，
       // 完成态若改用「各段定格时长之和」会比它小（不计正文输出、段间重新请求与首字等待），
       // 表现为结束瞬间数字跳变。这里把墙钟定格进消息，完成态显示同一个数。

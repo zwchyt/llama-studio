@@ -6,6 +6,7 @@ import { Activity, Database, HardDrive, Square, HardDrive as MemIcon, Zap, Clock
 import '../styles/monitoring.css'
 import { addressOfEndpoint, endpointOfCard } from '../utils/endpoint'
 import { useBubbleTip } from './useBubbleTip'
+import KpiSparkline from '../echarts/KpiSparkline'
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 function fmt(n: unknown, digits = 1): string {
@@ -16,11 +17,6 @@ function fmt(n: unknown, digits = 1): string {
 function fmtInt(n: unknown): string {
   if (typeof n !== 'number' || isNaN(n)) return '—'
   return Math.round(n).toLocaleString()
-}
-
-function fmtMs(n: unknown): string {
-  if (typeof n !== 'number' || isNaN(n)) return '—'
-  return `${Math.round(n)}`
 }
 
 function fmtMem(mb: unknown): string {
@@ -40,10 +36,40 @@ function sparkline(values: number[] | undefined, w = 120, h = 32): { path: strin
   return { path, color }
 }
 
+// ── 毫秒级滚动数字 ───────────────────────────────────────────────────────────
+// 目标值仍是真实采样值（250ms 一次），这里只在两帧采样之间用 rAF 插值平滑滚动，
+// 让数字每帧（约 16ms）都在动 —— 和预览 growth.html 的 animateNumber 同款。
+// 直接写 DOM textContent，不触发 React 重渲染，不影响其它卡片。
+function TickingNumber({ value, digits = 4 }: { value?: number | null; digits?: number }) {
+  const spanRef = React.useRef<HTMLSpanElement>(null)
+  const displayRef = React.useRef(0)
+  useEffect(() => {
+    if (typeof value !== 'number' || !isFinite(value)) return
+    const from = displayRef.current
+    const to = value
+    if (from === to) return
+    const DURATION = 220 // 略短于 250ms 采样间隔，保证到点能追上新值、数字持续滚动
+    const start = performance.now()
+    let raf = 0
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - start) / DURATION)
+      const eased = 1 - Math.pow(1 - p, 3) // easeOut，接近目标时减速，观感自然
+      displayRef.current = from + (to - from) * eased
+      if (spanRef.current) spanRef.current.textContent = displayRef.current.toFixed(digits)
+      if (p < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [value, digits])
+  const hasValue = typeof value === 'number' && isFinite(value)
+  // children 保持常量：React 不会覆写 rAF 写入的 textContent；仅在有/无值切换时 patch 一次
+  return <span ref={spanRef}>{hasValue ? (0).toFixed(digits) : '—'}</span>
+}
+
 // ── MetricCard ───────────────────────────────────────────────────────────────
 interface MetricCardProps {
   label: string
-  value: string
+  value: React.ReactNode
   unit?: string
   icon: React.ReactNode
   accentColor: string
@@ -51,9 +77,11 @@ interface MetricCardProps {
   barMax?: number
   /** 无历史序列时的进度条当前值（如系统资源的 内存/显存：只有瞬时值、不存历史） */
   barValue?: number
+  /** 嵌在数字右侧的迷你图，只给 KPI 卡用 */
+  viz?: React.ReactNode
 }
 
-function MetricCard({ label, value, unit, icon, accentColor, history, barMax, barValue }: MetricCardProps) {
+function MetricCard({ label, value, unit, icon, accentColor, history, barMax, barValue, viz }: MetricCardProps) {
   const spark = history ? sparkline(history) : { path: '', color: 'var(--accent)' }
   const hasHistory = !!history && history.length > 1
   // 进度条取值：有历史用最后一个采样；否则用 barValue（系统资源常驻卡用）
@@ -65,8 +93,11 @@ function MetricCard({ label, value, unit, icon, accentColor, history, barMax, ba
         <div className="metric-icon" style={{ background: `${accentColor}18`, color: accentColor }}>{icon}</div>
         <span className="metric-label">{label}</span>
       </div>
-      <div className="metric-value" style={{ color: accentColor }}>
-        {value}<span className="metric-unit">{unit}</span>
+      <div className="metric-value-row">
+        <div className="metric-value" style={{ color: accentColor }}>
+          {value}<span className="metric-unit">{unit}</span>
+        </div>
+        {viz && <div className="metric-viz">{viz}</div>}
       </div>
       {barPct != null && (
         <div className="metric-bar-wrap">
@@ -92,9 +123,9 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
   const isRunning = card.status === 'running'
   // 外部端点卡：地址/协议/模型名都在端点表上，这里查出来只为展示
   const endpoint = endpointOfCard(card, useStore.getState().modelEndpoints)
-  // 模型 API 数据只在模型未空闲时有值：模型一停（idle）这些数据即归零，
-  // 而下面的系统数据取自 systemMetrics（常驻广播），不受模型启停影响。
-  const metrics = card.status === 'idle' ? null : metricsProp
+  // 指标读数保留到最后一次采样：模型停机/对话结束后仍显示停机前的数字，不归零、不清空。
+  // 只有下次重新启动模型时才会由 store 重置。系统数据取自 systemMetrics（常驻广播）。
+  const metrics = metricsProp
   const statusInfo = card.status === 'running'
     ? { label: '运行中', color: 'var(--success)' }
     : card.status === 'error'
@@ -109,6 +140,7 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
     const iv = setInterval(() => setUptime(Math.floor((Date.now() - start) / 1000)), 1000)
     return () => clearInterval(iv)
   }, [isRunning, card.startedAt])
+  const uptimeText = `${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m ${uptime % 60}s`
 
   async function handleStop() {
     // optimistic update: update UI immediately for zero-latency
@@ -145,6 +177,8 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
         <div className="monitoring-card-meta">{endpoint ? `端点 ${addressOfEndpoint(endpoint)}` : `Port ${card.template.serverPort}`} · {card.template.backendVersion || '默认后端'}</div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span className="monitoring-header-fact">端口 {card.template.serverPort}</span>
+        {isRunning && <span className="monitoring-header-fact">运行 {uptimeText}</span>}
         <span className="monitoring-status-dot" style={{ background: statusInfo.color }} />
         <span className="monitoring-status-text" style={{ color: statusInfo.color }}>{statusInfo.label}</span>
         {card.pid && <span className="monitoring-pid">PID {card.pid}</span>}
@@ -158,64 +192,28 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
 
     {card.monitorExpanded && (
       <div className="monitoring-card-details">
-        {/* Static info */}
-        {endpoint ? (
-          <>
-            <div className="monitoring-detail-row"><span>端点</span><span>{addressOfEndpoint(endpoint)}</span></div>
-            <div className="monitoring-detail-row"><span>类型</span><span>{endpoint.kind === 'local-port' ? '本机端口（别处启动）' : '远程 URL'}</span></div>
-            {endpoint.kind === 'remote' && (
-              <div className="monitoring-detail-row"><span>协议</span><span>{endpoint.api}</span></div>
-            )}
-            <div className="monitoring-detail-row"><span>模型名</span><span>{card.template.endpointModelId || endpoint.modelIds[0] || '未填'}</span></div>
-            {/* 远程端点没有 /props 与 /slots：上下文只能取端点表上手填的值，本机端口型仍按实时上报 */}
-            {endpoint.kind === 'remote' && (
-              <>
-                <div className="monitoring-detail-row"><span>上下文</span><span>{endpoint.contextWindow || 128000}（手填）</span></div>
-                <div className="monitoring-detail-row"><span>图像输入</span><span>{endpoint.vision ? '已勾选支持' : '未勾选（按不支持）'}</span></div>
-              </>
-            )}
-          </>
-        ) : (
-          <div className="monitoring-detail-row"><span>端口</span><span>{card.template.serverPort}</span></div>
-        )}
-        <div className="monitoring-detail-row"><span>后端</span><span>{card.template.backendVersion || '默认'}</span></div>
-        <div className="monitoring-detail-row"><span>启动模式</span><span>{card.template.launchMode === 'api' ? '仅 API' : 'Chat UI'}</span></div>
-        {card.template.modelPath && (
-          <div className="monitoring-detail-row"><span>模型</span><span style={{ maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{card.template.modelPath.split(/[\\/]/).pop()}</span></div>
-        )}
-        {isRunning && (
-          <div className="monitoring-detail-row">
-            <span>运行时长</span>
-            <span style={{ fontFamily: 'monospace' }}>{Math.floor(uptime / 3600)}h {Math.floor((uptime % 3600) / 60)}m {uptime % 60}s</span>
-          </div>
-        )}
-        {card.template.description && (
-          <div className="monitoring-detail-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
-            <span>描述</span>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{card.template.description}</span>
-          </div>
-        )}
-
         {/* ── 5 live metrics ── */}
         <div className="monitoring-metrics-section">
           <div className="monitoring-metrics-title">
             <Activity size={12} style={{ marginRight: 5 }} />
             实时指标
           </div>
-          <div className="metrics-grid">
+          <div className="monitoring-kpi-row">
             <MetricCard
               label="Decode tok/s"
-              value={fmt(metrics?.decodeTokS?.[metrics?.decodeTokS.length - 1])}
+              value={<TickingNumber value={metrics?.decodeWave?.[metrics!.decodeWave.length - 1]} digits={4} />}
               unit="tok/s"
               icon={<Zap size={13} />}
               accentColor="var(--accent)"
+              viz={<KpiSparkline values={metrics?.decodeWave} color="var(--accent)" />}
             />
             <MetricCard
               label="TTFT"
-              value={fmtMs(metrics?.ttftMs)}
+              value={<TickingNumber value={metrics?.ttftMs} digits={0} />}
               unit="ms"
               icon={<Clock size={13} />}
               accentColor="var(--warning)"
+              viz={<KpiSparkline values={metrics?.ttftWave} color="var(--warning)" />}
             />
             <MetricCard
               label="Prefill"
@@ -223,14 +221,19 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
               unit="tok/s"
               icon={<Timer size={13} />}
               accentColor="#7c3aed"
+              viz={<KpiSparkline values={metrics?.prefillWave} color="#7c3aed" />}
             />
             <MetricCard
-              label="REQ/s"
-              value={fmt(metrics?.reqPerSec?.[metrics.reqPerSec.length - 1])}
-              unit="req/s"
+              label="Requests"
+              value={fmtInt(metrics?.requestsTotal?.[metrics!.requestsTotal.length - 1])}
+              unit="次"
               icon={<Play size={13} />}
               accentColor="var(--success)"
+              viz={<KpiSparkline values={metrics?.requestsTotal} color="var(--success)" />}
             />
+          </div>
+
+          <div className="monitoring-system-grid">
             <MetricCard
               label="显存"
               value={systemMetrics?.vramUsedMb != null ? fmtMem(systemMetrics.vramUsedMb) : '—'}
@@ -291,7 +294,10 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
               barMax={100}
               barValue={systemMetrics?.cpuUsage ?? undefined}
             />
-            <div className="metric-card" style={{ gridColumn: '1 / -1' }}>
+          </div>
+
+          <div className="monitoring-progress-list">
+            <div className="metric-card progress-row">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <div className="metric-icon" style={{ background: '#06b6d418', color: '#06b6d4' }}>
                   <Database size={13} />
@@ -306,7 +312,7 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
               </div>
             </div>
             {(metrics?.nCtx ?? 0) > 0 && (
-              <div className="metric-card" style={{ gridColumn: '1 / -1' }}>
+              <div className="metric-card progress-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <div className="metric-icon" style={{ background: '#f59e0b18', color: '#f59e0b' }}>
                     <MessageSquare size={13} />
@@ -328,7 +334,7 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
               const pct = pp !== null ? Math.min(100, pp * 100) : 0
               const accentColor = isDone ? '#22c55e' : '#7c3aed'
               return (
-                <div className="metric-card" style={{ gridColumn: '1 / -1' }}>
+                <div className="metric-card progress-row">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <div className="metric-icon" style={{ background: isActive ? '#7c3aed18' : isDone ? '#22c55e18' : '#64748b18', color: accentColor }}>
                       <Timer size={13} />
@@ -351,7 +357,7 @@ function RunningCard({ card, metrics: metricsProp }: { card: import('../../../sh
                 </div>
               )
             })()}
-            <div className="metric-card" style={{ gridColumn: '1 / -1' }}>
+            <div className="metric-card progress-row">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <div className="metric-icon" style={{ background: metrics?.isProcessing ? '#3b82f618' : '#22c55e18', color: metrics?.isProcessing ? '#3b82f6' : '#22c55e' }}>
                   <MessageSquare size={13} />
@@ -536,14 +542,16 @@ export default function ModelMonitoringView() {
           </div>
           <div className="page-actions">
             {allRelevant.length > 0 && (
-              <span style={{
-                display: 'flex', alignItems: 'center', gap: 6,
-                fontSize: 12, color: 'var(--text-muted)',
-                background: 'var(--surface-2)', padding: '4px 10px', borderRadius: 6
-              }}>
-                <Activity size={13} />
-                {allRelevant.length} 个活动任务
-              </span>
+              <>
+                <span className="monitor-live">
+                  <i className="live-dot" />
+                  {allRelevant.some(c => c.status === 'running') ? 'Live' : '空闲'}
+                </span>
+                <span className="monitor-task-pill">
+                  <Activity size={13} />
+                  {allRelevant.length} 个活动任务
+                </span>
+              </>
             )}
           </div>
         </div>

@@ -75,6 +75,37 @@ html:not(.theme-dark) .app.has-bg :is(.settings-view, .about-container, .engines
   --surface: color-mix(in srgb, #ffffff var(--app-bg-fill), transparent);
 }
 
+/* ── 知识库 Dashboard：自带一套 kd-* 令牌，不吃 --bg/--surface ──
+   侧栏、顶栏、统计卡、图表卡这些块都吃 --kd-panel / --kd-panel-2，
+   写死在 .kb-view 上；不一起折算的话，只有这一页整片实心白。
+   这里按同一条 --app-bg-fill 重写令牌，一处改全页跟着变；
+   描边令牌一起折算，免得深图上留一圈白边。 */
+html:not(.theme-dark) .app.has-bg .kb-view {
+  --kd-bg: color-mix(in srgb, #ffffff var(--app-bg-fill), transparent);
+  --kd-panel: color-mix(in srgb, #ffffff var(--app-bg-fill), transparent);
+  --kd-panel-2: color-mix(in srgb, #fafafb var(--app-bg-fill), transparent);
+  --kd-line: color-mix(in srgb, #0f172a 16%, transparent);
+  --kd-line-2: color-mix(in srgb, #0f172a 26%, transparent);
+  /* 花瓣底瓣与白色缝隙：原本写死近白，开图时仍是实心白边，按同一强度折算 */
+  --kd-petal-base: color-mix(in srgb, #fbfbfc var(--app-bg-fill), transparent);
+  --kd-petal-gap: color-mix(in srgb, #ffffff var(--app-bg-fill), transparent);
+}
+
+/* 同页几处写死的小块：选中库、进度槽、普通徽标。
+   面板透了它们还实白会变成补丁，按各自原色值同强度折算；
+   绿色徽标与图表填充保持实色，读数和状态不能被背景吃掉。 */
+html:not(.theme-dark) .app.has-bg .kb-view .kd-lib.on {
+  background: color-mix(in srgb, #f2f2f5 var(--app-bg-fill), transparent);
+}
+
+html:not(.theme-dark) .app.has-bg .kb-view .kd-progress {
+  background: color-mix(in srgb, #eceef0 var(--app-bg-fill), transparent);
+}
+
+html:not(.theme-dark) .app.has-bg .kb-view .kd-badge:not(.green) {
+  background: color-mix(in srgb, #f5f5f7 var(--app-bg-fill), transparent);
+}
+
 /* ── 我的消息气泡：写死色值的独立令牌 ──
    它带一套自己的不透明底色（--agent-bubble-bg 是实色），不吃 --bg/--surface，所以本文件的
    透法到不了它：强度拉满气泡永远全不透明，与会话面板 .agent-code-chat（吃 --bg）并排就是

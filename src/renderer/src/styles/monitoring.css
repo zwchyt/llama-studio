@@ -1,19 +1,173 @@
-.metrics-grid {
+/* ── 顶部 KPI 行：大数字指标卡 ── */
+.monitoring-kpi-row {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 12px;
+}
+
+/* 系统资源：紧凑小卡一行排开 */
+.monitoring-system-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+/* 进度明细：表格式行列表 */
+.monitoring-progress-list {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+@media (max-width: 1180px) {
+  .monitoring-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitoring-system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .metric-card {
   background: var(--surface);
-  border: 1.5px solid var(--border);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  box-shadow: var(--shadow);
+  gap: 5px;
+  min-width: 0;
+  transition: border-color var(--transition), transform var(--transition);
+}
+
+.metric-card:hover {
+  border-color: var(--border-strong);
+}
+
+/* KPI 大卡：数字更醒目、弱化边框、留白更多，参考仪表盘顶部指标 */
+.monitoring-kpi-row .metric-card {
+  padding: 16px 18px 14px;
+  border-color: transparent;
+  background: var(--bg);
+  gap: 8px;
+}
+
+.monitoring-kpi-row .metric-card-header {
+  gap: 8px;
+}
+
+.monitoring-kpi-row .metric-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.monitoring-kpi-row .metric-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.monitoring-kpi-row .metric-value {
+  font-size: 30px;
+  letter-spacing: -1.5px;
+  margin-top: 4px;
+}
+
+/* 数字与迷你图并排：图撑满剩余宽度，不留空白 */
+.metric-value-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.metric-value {
+  flex: 0 0 auto;
+}
+
+.metric-viz {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  height: 38px;
+  opacity: .85;
+}
+
+.mini-viz {
+  display: block;
+  width: 100%;
+  height: 34px;
+}
+
+/* 曲线从左端生长出来；只播一次，数据更新只改形状不重播 */
+/* 曲线只在首次挂载时从左端长出一次；之后随实时数据延伸，不重复播放 */
+.mini-reveal {
+  transform-origin: left center;
+  animation: mini-grow .9s cubic-bezier(.22, 1, .36, 1) both;
+}
+
+@keyframes mini-grow {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mini-reveal { animation: none; transform: none; }
+}
+
+.mini-bar {
+  position: relative;
+  width: 100%;
+  height: 34px;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+  opacity: .75;
+}
+
+.mini-bar i {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+}
+
+/* 系统资源小卡：横向紧凑排布，标题与数值同一行 */
+.monitoring-system-grid .metric-card {
+  padding: 10px 12px;
+  gap: 4px;
+  background: var(--bg);
+  border-color: transparent;
+}
+
+.monitoring-system-grid .metric-value {
+  font-size: 18px;
+  letter-spacing: -.5px;
+}
+
+.monitoring-system-grid .metric-sparkline {
+  display: none;
+}
+
+/* 进度行：去掉卡片感，做成表格行 */
+.progress-row {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 11px 16px;
+  background: var(--surface);
+}
+
+.progress-row:last-child {
+  border-bottom: 0;
+}
+
+.progress-row .metric-value {
+  font-size: 15px;
+  font-family: inherit;
+  letter-spacing: 0;
 }
 
 .metric-card-header {
@@ -141,6 +295,13 @@
   margin-top: 1px;
 }
 
+.monitoring-header-fact {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  white-space: nowrap;
+}
+
 .monitoring-status-dot {
   width: 7px;
   height: 7px;
@@ -163,35 +324,13 @@
   padding: 2px 6px;
 }
 
+/* 详情区改为单栏：模型信息已在卡片头部展示，这里不再保留独立信息栏 */
 .monitoring-card-details {
-  padding: 0 16px 16px;
+  padding: 14px 16px 16px;
   border-top: 1px solid var(--border);
-}
-
-.monitoring-detail-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-  gap: 12px;
-}
-
-.monitoring-detail-row:last-child {
-  border-bottom: none;
-}
-
-.monitoring-detail-row>span:first-child {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
-.monitoring-detail-row>span:last-child {
-  font-size: 12px;
-  font-weight: 600;
-  color: #a7a7a7;
-  text-align: right;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .monitoring-metrics-section {
@@ -207,6 +346,39 @@
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
   margin-bottom: 10px;
+}
+
+/* Live 实时徽标 + 任务胶囊 */
+.monitor-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--success) 28%, transparent);
+  padding: 4px 10px;
+  border-radius: 99px;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent);
+}
+
+.monitor-task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  padding: 4px 10px;
+  border-radius: 6px;
 }
 
 .monitoring-cards-list {

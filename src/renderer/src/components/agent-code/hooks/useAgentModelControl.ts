@@ -28,7 +28,7 @@ export function useAgentModelControl() {
       const remote = remoteOfCard(card, st.modelEndpoints)
       if (card.status === 'running') {
         st.setCardStatus(card.template.id, 'idle')
-        st.clearModelMetrics(card.template.id)
+        // 指标保留到最后读数，停机不清空；下次启动由计数器回退自动归零重置
         if (st.activeChatPort === card.template.serverPort) st.clearActiveChat()
         // 远程端点从不登记主进程运行表，自然也没有登记要摘
         if (ep?.kind === 'local-port') void window.api.detachEndpoint(card.template.id).catch(() => {})
@@ -66,9 +66,9 @@ export function useAgentModelControl() {
       return
     }
     if (card.status === 'running') {
-      const { setCardStatus, clearModelMetrics, activeChatPort, clearActiveChat } = useStore.getState()
+      const { setCardStatus, activeChatPort, clearActiveChat } = useStore.getState()
       setCardStatus(card.template.id, 'idle')
-      clearModelMetrics(card.template.id)
+      // 指标保留到最后读数，停机不清空；下次启动由计数器回退自动归零重置
       if (activeChatPort === card.template.serverPort) clearActiveChat()
       const res = await safeCall(() => window.api.stopModel(card.template.id), '停止模型失败')
       if (res === null) { setCardStatus(card.template.id, 'running'); return }

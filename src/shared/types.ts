@@ -152,9 +152,15 @@ export interface ModelMetrics {
   templateName: string
   pid?: number
   decodeTokS: number[]          // ring-buffer [0..29] of decode tok/s snapshots
+  decodeTokSAvg: number | null  // 进程平均 decode 速率 = tokens_predicted_total / tokens_predicted_seconds_total
+  decodeWave: number[]          // 瞬时速率波浪（250ms counter 差分，过滤空闲 0），累积不裁剪，供 KPI 曲线用
+  decodeTokensTotal: number[]   // 累计 decode token（进程级计数器，单调递增；进程重启归零）
   ttftMs: number | null         // time-to-first-token (ms), null until first token arrives
+  ttftWave: number[]            // TTFT 历史序列，供 KPI 折线图用（每轮对话的首 token 耗时）
   prefillTokS: number | null    // prompt-eval tok/s read from timing log
+  prefillWave: number[]         // Prefill 历史序列，供 KPI 折线图用
   reqPerSec: number[]           // rolling window of req/s samples
+  requestsTotal: number[]       // 累计请求数（进程级计数器，单调递增；进程重启归零）
   cpuUsage: number | null        // process CPU usage (%)
   nPromptTokens: number         // current request prompt tokens from /slots
   nPromptTokensCache: number    // cached prompt tokens from /slots (computed: n_prompt_tokens - n_prompt_tokens_processed)

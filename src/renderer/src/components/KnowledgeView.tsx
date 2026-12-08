@@ -9,7 +9,6 @@ import { useBubbleTip } from './useBubbleTip'
 import { extractTextFromFile } from '../utils/extractText'
 import type { KnowledgeBaseMeta, KnowledgeDoc, KnowledgeDocContent, KnowledgeHit } from '../../../shared/types'
 import '../styles/knowledge.css'
-import '../styles/knowledge-dashboard.css'
 
 // ── 高亮：按「命中词」切分文本为 命中/未命中 片段 ──
 // 必须按词切，不能按整条查询串：检索走的是 tokenize 后的词（中文是二元组），
@@ -192,6 +191,8 @@ export default function KnowledgeView() {
   const { tipHandlers: tip, tipNode } = useBubbleTip()
   const [bases, setBases] = useState<KnowledgeBaseMeta[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
+  const kbRef = useRef<HTMLDivElement>(null)
+  const kbAnimFirst = useRef(true)
   const [docs, setDocs] = useState<KnowledgeDoc[]>([])
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
@@ -285,7 +286,7 @@ export default function KnowledgeView() {
   const [searched, setSearched] = useState(false)
 
   // ── Dashboard 视图状态：仅控制展示，不触碰检索/导入逻辑 ──
-  const [kdTab, setKdTab] = useState<'results' | 'manage' | 'distribution' | 'terms'>('results')
+  const [kdTab, setKdTab] = useState<'results' | 'manage' | 'terms'>('results')
   const [kdExpanded, setKdExpanded] = useState<Set<number>>(new Set())
   const kdSearchRef = useRef<HTMLInputElement>(null)
 
@@ -360,10 +361,21 @@ export default function KnowledgeView() {
 
   useEffect(() => {
     if (activeId) {
-      loadDocs(activeId); setHits([]); setSearched(false); setQuery(''); setSummaryEditing(null)
+      // 切库只换当前库的文档，已搜出的结果与关键词保留（点侧栏不再调 resetSearch）
+      loadDocs(activeId); setSummaryEditing(null)
       setDocFilter('all'); setHitSort('score')
     } else setDocs([])
   }, [activeId, loadDocs])
+
+  // 切库时重播入场动画：移除 class 强制回流再加回，让 CSS 动画从头跑一遍；首次进入跳过
+  useEffect(() => {
+    if (kbAnimFirst.current) { kbAnimFirst.current = false; return }
+    const el = kbRef.current
+    if (!el) return
+    el.classList.remove('kb-enter')
+    void el.offsetWidth
+    el.classList.add('kb-enter')
+  }, [activeId])
 
   async function handleCreate() {
     const name = newName.trim()
@@ -772,7 +784,7 @@ export default function KnowledgeView() {
     : ''
 
   return (
-    <div className="kb-view">
+    <div className="kb-view kb-enter" ref={kbRef}>
       {tipNode}
 
       {/* 顶栏：面包屑 + 搜索 + 导出 / 导入（复用组件已有处理函数） */}
@@ -788,6 +800,13 @@ export default function KnowledgeView() {
             placeholder="检索分块内容、术语、标识符…"
           />
           <kbd>⌘K</kbd>
+          <button
+            className="kd-search-go"
+            type="button"
+            title="搜索（也可在输入框按回车）"
+            disabled={!query.trim() || searching}
+            onClick={() => void handleSearch()}
+          >搜索</button>
         </div>
         <div className="kd-topactions">
           <button className="kd-btn" disabled={!activeBase} onClick={handleExport}>导出</button>
@@ -824,7 +843,7 @@ export default function KnowledgeView() {
             <div
               key={b.id}
               className={`kd-lib ${activeId === b.id ? 'on' : ''}`}
-              onClick={() => { setActiveId(b.id); resetSearch() }}
+              onClick={() => setActiveId(b.id)}
               onDoubleClick={() => startRename('kb', b.id, b.name)}
             >
               <i className="kd-dot" style={{ background: kdBaseColors[i % kdBaseColors.length] }} />
@@ -858,7 +877,7 @@ export default function KnowledgeView() {
 
       <div className="kd-subhead">
         <div>
-          <h1>{kdTab === 'results' ? '检索概览' : kdTab === 'manage' ? '文档管理' : kdTab === 'distribution' ? '命中分布' : '检索词'}</h1>
+          <h1>{kdTab === 'results' ? '检索概览' : kdTab === 'manage' ? '文档管理' : '检索词'}</h1>
           <p>{searchAll ? `跨 ${bases.length} 个知识库` : activeName ? `当前库《${activeName}》` : '未选择知识库'} · 命中 {hits.length} 块 · 关键词「{query || '—'}」</p>
         </div>
         <div className="kd-subactions">
@@ -868,7 +887,7 @@ export default function KnowledgeView() {
       </div>
 
       <nav className="kd-tabs">
-        {([['results', '检索结果'], ['manage', '文档管理'], ['distribution', '命中分布'], ['terms', '检索词']] as const).map(([id, label]) => (
+        {([['results', '检索结果'], ['manage', '文档管理'], ['terms', '检索词']] as const).map(([id, label]) => (
           <button key={id} className={kdTab === id ? 'on' : ''} onClick={() => setKdTab(id)}>{label}</button>
         ))}
       </nav>
@@ -949,7 +968,7 @@ export default function KnowledgeView() {
                           { name: '涉及库', value: new Set(hits.map(h => h.kbName)).size },
                           { name: '已展开', value: kdExpanded.size },
                           { name: '查询词', value: kdTerms.length },
-                          { name: '当前库', value: kdHitByBase.find(b => b.id === activeId)?.chunks ?? 0 },
+                          { name: '当前库块', value: kdHitByBase.find(b => b.id === activeId)?.chunks ?? 0 },
                           { name: '全部块', value: overview.chunkCount }
                         ]
                         const max = Math.max(1, ...petals.map(p => p.value))
@@ -1089,24 +1108,6 @@ export default function KnowledgeView() {
                 </div>
               </div>
             </>
-          )}
-
-          {kdTab === 'distribution' && (
-            <div className="kd-panels">
-              <div className="kd-panel">
-                <div className="kd-panel-head"><div><div className="kd-panel-title">命中分布</div><div className="kd-panel-sub">按知识库统计当前检索命中块数</div></div><span className="kd-badge">{hits.length} 命中</span></div>
-                <div className="kd-chart"><div className="kd-yaxis"><span>100%</span><span>50%</span><span>0%</span></div><div className="kd-bars">
-                  {kdHitByBase.map(b => <div key={b.id} className="kd-barcol"><div className="kd-barwrap"><div className={`kd-bar ${activeId === b.id ? 'on' : ''}`} style={{ height: `${Math.max(3, b.hits / Math.max(1, ...kdHitByBase.map(x => x.hits)) * 100)}%` }}><span>{b.hits}</span></div></div><div className="kd-barlabel">{b.name}</div></div>)}
-                </div></div>
-              </div>
-              <div className="kd-panel">
-                <div className="kd-panel-head"><div><div className="kd-panel-title">分块构成</div><div className="kd-panel-sub">按知识库切分的块数量</div></div><span className="kd-badge">{overview.chunkCount} chunks</span></div>
-                <div className="kd-bignum">{overview.chunkCount}<small>chunks · {bases.length} sources</small></div>
-                <div className="kd-tri">{kdHitByBase.slice(0, 3).map(b => <div key={b.id} className="kd-tri-col"><div className="kd-tri-pct">{overview.chunkCount ? Math.round(b.chunks / overview.chunkCount * 100) : 0}%<span>{b.chunks}</span></div><div className="kd-tri-name">{b.name}</div></div>)}</div>
-                <div className="kd-stack">{kdHitByBase.map((b, i) => <i key={b.id} style={{ width: `${overview.chunkCount ? b.chunks / overview.chunkCount * 100 : 0}%`, background: kdBaseColors[i % kdBaseColors.length] }} />)}</div>
-                <div className="kd-legend">{kdHitByBase.slice(0, 4).map((b, i) => <span key={b.id}><em style={{ background: kdBaseColors[i % kdBaseColors.length] }} />{b.name} {b.chunks}</span>)}</div>
-              </div>
-            </div>
           )}
 
           {kdTab === 'terms' && (

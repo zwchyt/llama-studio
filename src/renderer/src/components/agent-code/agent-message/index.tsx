@@ -37,10 +37,6 @@ import type { AgentMsgRowActions, RenderSegmentsOpts, AniIconHandle } from '../t
 import type { AgentMessage, Attachment } from '../../../../../shared/types'
 import { useBubbleTip } from '../../useBubbleTip'
 
-// 正文出现后需稳定这么久才算「开始写答案」，见 ThinkBlock 里的 answerSettled。
-// 取值要大于「模型写一句就去调工具」的间隔（通常一两百毫秒），又小到用户察觉不到延迟。
-const ANSWER_SETTLE_MS = 500
-
 // ── 共享 ResizeObserver ──
 // 用户消息的「是否被截断」要随宽度变化重量：原实现每条消息各建一个 ResizeObserver，
 // 长会话里观察者数量与消息数同阶。收敛为「一个观察者 + WeakMap 回调」，数量与消息数无关。
@@ -565,6 +561,7 @@ function groupIntoBatches(timeline: ThinkChainItem[], streaming: boolean): Chain
     out.push({
       kind: 'batch', segKey: `b:${cur[0]!.segKey}`, items: cur, toolCount, thinkCount,
       ...(hasToolDuration ? { durationMs: toolDurationMs } : {}),
+      // 活跃态在分组结束后统一判定（只有最后一个批算活跃），见函数末尾
       active: false,
     })
     cur = []
@@ -574,9 +571,13 @@ function groupIntoBatches(timeline: ThinkChainItem[], streaming: boolean): Chain
     cur.push(it)
   }
   flush()
-  // 活跃批 = 时间线最后一项仍是批（其后没有过程正文）且整轮还在跑
-  const last = out[out.length - 1]
-  if (streaming && last && last.kind === 'batch') last.active = true
+  // 活跃批 = 整轮仍在流式，且这一批之后还没出现过程正文（即它是最后一项）。
+  // 原先这里写的是 active: streaming —— 整轮里所有批都算活跃，于是已经跑完的思考批
+  // 一直挂着运行态像素网格转个不停：模型明明已经在跑工具，上一轮思考还在"思考"。
+  if (streaming) {
+    const last = out[out.length - 1]
+    if (last && last.kind === 'batch') last.active = true
+  }
   return out
 }
 
@@ -884,8 +885,8 @@ function renderContentBlocks(content: string, streaming: boolean, keyPrefix: str
 // 运行中自动展开（过程看得见）、回合结束自动收起（把版面让给最终输出），手动开合后保持粘性。
 // 其下按时间线交替排列「二级标题块（批）」与「过程正文」。过程正文已从思考链中拆出，
 // 作为普通正文气泡独立渲染——正文因此把链切成多段，形成多个链块（多个二级标题）。
-export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStreaming, msgStreaming, bodyAppeared, durationMs, items, onPreviewFile, canUndoFor, onUndo, pending, streamStartAt, runTotalMs, meta }: {
-  value: string; closed: boolean; isStreaming?: boolean; msgStreaming?: boolean; bodyAppeared?: boolean; durationMs?: number
+export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStreaming, msgStreaming, durationMs, items, onPreviewFile, canUndoFor, onUndo, pending, streamStartAt, runTotalMs, meta }: {
+  value: string; closed: boolean; isStreaming?: boolean; msgStreaming?: boolean; durationMs?: number
   // pending：首 token 前占位态（同一思考卡头部：「思考中」+ 流开始连续计时，不挂载内容），
   // 首个思考段到达后由同组件原地接管——不再「ThinkingLoader → ThinkBlock」两元素切换，
   // 消除视觉跳变与计时回退（loader 的 3.2s → 思考块重新从 0 数的现象）。
@@ -975,30 +976,16 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
   // 已下沉到 ThinkSegmentFold（每个思考段独立折叠块各自持有一套）。
   const streamThinkItem = (items ?? []).find((it): it is Extract<ThinkChainItem, { kind: 'think' }> => it.kind === 'think' && !!it.streaming)
 
-  // 正文出现后稳定 ANSWER_SETTLE_MS 才算「开始写答案」。为什么不直接用 bodyAppeared：
-  // 它只表示「最后一段是正文」，模型写完一句就去调工具时这段正文会变成过程正文、
-  // 标记翻回 false——拿它直接触发收起，整条链会合上又弹开。稳定窗口把这种瞬态滤掉，
-  // 真正的答案会一直保持，500ms 后才收（用户此时已在读答案，链让位）。
-  const [answerSettled, setAnswerSettled] = useState(false)
-  useEffect(() => {
-    if (!bodyAppeared) { setAnswerSettled(false); return }
-    const t = setTimeout(() => setAnswerSettled(true), ANSWER_SETTLE_MS)
-    return () => clearTimeout(t)
-  }, [bodyAppeared])
-
   // 链内时间线 → 批序列：把首段思考（value）还原成时间线首项，与 items 一起分批。
   // 分批结果就是链内最终渲染顺序：批 / 过程正文段 交替（批头一行、过程正文平铺）。
   //
-  // 「正文是否已经开始」用 answerSettled 而不是 bodyAppeared：bodyAppeared 只是
-  // 「最后一段是不是正文」，模型先说一句再调工具时它会翻回去（见下方收起 effect 的说明），
-  // 直接拿它当判据会让批开了又合。稳定窗口过后才认为答案真的开始了——批与外层在同一刻收起，
-  // 只收一次，不再出现「先收工具、正文写完再收整链」的两段式。
+  // 运行中整条链（含所有批）保持展开，只有本轮结束才一起收起。
   const entries = useMemo(() => {
     const timeline: ThinkChainItem[] = []
     if (value) timeline.push({ kind: 'think', segKey: 'value', content: value, durationMs, streaming: thinking && !streamThinkItem })
     if (items?.length) timeline.push(...items)
-    return groupIntoBatches(timeline, !!msgStreaming && !answerSettled)
-  }, [value, items, durationMs, thinking, streamThinkItem, msgStreaming, answerSettled])
+    return groupIntoBatches(timeline, !!msgStreaming)
+  }, [value, items, durationMs, thinking, streamThinkItem, msgStreaming])
 
   // 一级标题常驻、不折叠：外层不再有开合态，链内「批」各自按 active 自动开合（见 BatchFold）。
   // 头部「思考中」状态判定：消息仍在流式即「思考中」（思考/工具/正文/段间间隙统一），
@@ -1011,10 +998,7 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
   const wasStopped = !msgStreaming && !thinking && !closed
 
   // ── 外层收起/展开 ──────────────────────────────────────────────────────
-  // 触发条件 =「回合在跑 且 正文还没稳定输出」：满足就展开，否则收起。
-  // 收起因此有两个入口（正文稳定 / 回合结束），但两者共用同一条 collapse 路径，
-  // 而且 answerSettled 一旦为真就不会再变回 false（除非那段正文被判定为过程正文），
-  // 所以正常回合只看到一次收起。
+  // 回合运行期间（思考 / 工具 / 正文）始终展开；只有本轮结束才收起一次。
   // 用户手动点过就保持粘性，直到下一轮开始再交回自动。
   const bodyRef = useRef<HTMLDivElement>(null)
   const userToggledRef = useRef(false)
@@ -1033,17 +1017,15 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
     if (e.propertyName === 'max-height') manualExpandRef.current = false
     rawBodyTransitionEnd(e)
   }, [rawBodyTransitionEnd])
-  // 运行中展开；正文稳定输出后（answerSettled）或回合结束收起。
-  // 两处收起走同一条路径：答案一开始写，批与外层在同一刻收——只收一次，不再有
-  // 「先收过程思考/工具、正文写完再收整链」的两段式。
-  // userToggled 只在「新回合开始」时复位：回合中途手动收起后，不会因为后面又出现
-  // 工具轮次（bodyAppeared 翻回 false）而被自动弹开。
+  // 运行全程展开，回合结束后才收起；批（active）与外层在这里同一时刻翻状态，
+  // 不会出现「正文一出现就收起、后面又弹开」的两段式。
+  // userToggled 只在「新回合开始」时复位：回合中途手动收起后保持粘性。
   const prevStreamingRef = useRef(!!msgStreaming)
   useEffect(() => {
     const streaming = !!msgStreaming
     if (streaming && !prevStreamingRef.current) userToggledRef.current = false
     prevStreamingRef.current = streaming
-    if (streaming && !answerSettled) {
+    if (streaming) {
       if (userToggledRef.current) return
       setVisible(true)
       setExpanded(true)
@@ -1052,7 +1034,7 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
     if (userToggledRef.current) return
     // 已经收起就别再调：collapse() 会把 maxHeight 重新撑到内容高度再收回，会闪一下
     if (expandedRef.current) collapse()
-  }, [msgStreaming, answerSettled, collapse])
+  }, [msgStreaming, collapse])
   // 收起态**不再**空闲预挂载内容体：预挂载会在刷新后（最多 1.5 秒）把内容体挂进来，
   // 挂载那一刻会带动一次布局变化，表现为「思考过程这一列把下面的正文挤下来一下」。
   // 首次展开由 expand() 的 else 分支在同一 commit 里 setVisible(true) + setExpanded(true)，
@@ -1290,43 +1272,44 @@ export const StreamingContent = React.memo(function StreamingContent({ content, 
   canUndoFor?: (tc: NonNullable<AgentMessage['toolCalls']>[number]) => boolean;
   onUndo?: (tc: NonNullable<AgentMessage['toolCalls']>[number]) => void
 }) {
-  const { value, items, finalText, lastClosed, hasThink } = useMemo(() => {
-    type Entry = { kind: 'think'; content: string; closed: boolean } | { kind: 'text'; content: string }
+  const { value, items, finalTexts, lastClosed, hasThink } = useMemo(() => {
+    type Entry = { kind: 'think'; content: string; closed: boolean; key: number } | { kind: 'text'; content: string; key: number }
+    const rawSegs = parseThinkSegments(content || '')
     const entries: Entry[] = []
     let lastClosed = true
-    for (const seg of parseThinkSegments(content || '')) {
+    for (const [idx, seg] of rawSegs.entries()) {
       if (seg.type === 'think') {
         // 已闭合的空思考段（<think></think> 噪声）跳过；未闭合空段保留（等待态占位）
         if (seg.closed && seg.value.trim() === '') continue
-        entries.push({ kind: 'think', content: seg.value, closed: seg.closed })
+        entries.push({ kind: 'think', content: seg.value, closed: seg.closed, key: idx })
         lastClosed = seg.closed
       } else {
         // 跳过空正文段：避免渲染出透明占位容器（padding + flex gap 造成的不可见空隙）
         if ((seg.value || '').trim() === '') continue
-        entries.push({ kind: 'text', content: seg.value })
+        entries.push({ kind: 'text', content: seg.value, key: idx })
       }
     }
     const items: ThinkChainItem[] = []
     let value = ''
     let valueAssigned = false
-    let finalText: string | null = null
+    const finalTexts: Array<{ key: number; content: string }> = []
     entries.forEach((e, i) => {
       if (e.kind === 'think') {
         // 生长中的思考段（未闭合且是最后一条）且不是主文本时，标记 streaming 走逐行流式渲染
         const isLive = !!streaming && !e.closed && i === entries.length - 1
         if (!valueAssigned) { value = e.content; valueAssigned = true; return }
-        items.push(isLive ? { kind: 'think', segKey: `e${i}`, content: e.content, streaming: true } : { kind: 'think', segKey: `e${i}`, content: e.content })
+        items.push(isLive ? { kind: 'think', segKey: `e${e.key}`, content: e.content, streaming: true } : { kind: 'think', segKey: `e${e.key}`, content: e.content })
         return
       }
-      // 最后一个正文段 = 最终结论：留容器下方独立成泡；其余为过程正文收进容器
-      if (i === entries.length - 1) { finalText = e.content; return }
-      items.push({ kind: 'text', segKey: `e${i}`, content: e.content })
+      // 结构化字段决定归属：text（来自 content）始终是最终输出，放链外；
+      // think（来自 reasoning_content）才是思考链内容，放链内。不看工具、不看位置。
+      finalTexts.push({ key: e.key, content: e.content })
     })
     const hasThink = entries.some(e => e.kind === 'think')
     // legacy 工具卡无时间线信息，沿用旧规则收纳进容器尾部（仅在有思考段时进容器，
     // 无思考段保持独立成组的传统布局）
     if (hasThink && toolCalls?.length) items.push({ kind: 'tools', segKey: `t${toolCalls[0]!.id ?? 'tools'}`, toolCalls })
-    return { value, items, finalText, lastClosed, hasThink }
+    return { value, items, finalTexts, lastClosed, hasThink }
   }, [content, streaming, toolCalls])
 
   // 过程正文段与最终正文的渲染结果整块 memo：父级每次重渲染不再重复 split/扫描全文。
@@ -1335,13 +1318,15 @@ export const StreamingContent = React.memo(function StreamingContent({ content, 
     () => items.flatMap(it => (it.kind === 'text' ? renderContentBlocks(it.content, false, `p-${it.segKey}`, false) : [])),
     [items]
   )
+  // 最终答案从出现起就在链外输出（过程正文则留在思考链内）。用原始片段序号
+  // 做 key，与链内同段身份一致，避免流式更新时重挂导致的闪动。
   const finalNodes = useMemo(
-    () => (finalText != null ? renderContentBlocks(finalText, !!streaming, 'final', false) : null),
-    [finalText, streaming]
+    () => finalTexts.flatMap(f => renderContentBlocks(f.content, !!streaming, `final-${f.key}`, false)),
+    [finalTexts, streaming]
   )
 
   // 无思考段：传统布局——工具卡独立成组（不套思考链容器），正文段按序成泡
-  // （此处 items 只含已完成的正文片段，生长中的正文段在 finalText）
+  // （此处 items 只含已完成的正文片段，生长中的正文段在 finalTexts）
   if (!hasThink) {
     return (
       <>
@@ -1364,7 +1349,6 @@ export const StreamingContent = React.memo(function StreamingContent({ content, 
         closed={lastClosed || !!thinkDone}
         isStreaming={!!streaming && !lastClosed && !thinkDone}
         msgStreaming={!!streaming}
-        bodyAppeared={finalText != null}
         runTotalMs={runTotalMs}
         onPreviewFile={onPreviewFile}
         canUndoFor={canUndoFor}
@@ -1507,22 +1491,20 @@ export function renderSegmentsFor(segments: NonNullable<AgentMessage['segments']
     for (let i = 0; i < segments.length; i++) {
       const s = segments[i]!
       if (s.kind === 'text' && s.final === true && s.content.trim() !== '') {
-        if (!hasTailTools) {
-          finalTextIdx = i
-          finalText = s.content
-        }
+        finalTextIdx = i
+        finalText = s.content
         break
       }
     }
-  } else if (!hasTailTools && lastSeg && lastSeg.kind === 'text' && lastSeg.content.trim() !== '') {
+  } else if (lastSeg && lastSeg.kind === 'text' && lastSeg.content.trim() !== '') {
     const raw = lastSeg.content
     const m = /(?:^|\n)#{1,6}[ \t]/.exec(raw)
     // 流式期间的提升门槛：交错推理（思考→正文→思考）场景下，生长中的过程正文随时是
     // 「最后一段」，无条件提升会让它跳出链外、思考恢复时又跳回链内。因此流式期间只在
-    // 两类信号下才提升：① 本消息没有思考段（无思考链的普通消息，维持原行为）；
-    // ② 正文已出现 Markdown 标题（真实最终输出的起跑信号）。非流式（整轮结束）无条件
-    // 提升，正文定格到链外泡——那是唯一一次位置变化，属正常转场。
-    const promotable = !streaming || !sawThink || m != null
+    // 一种信号下提升：本消息没有思考段（无思考链的普通消息，维持原行为）。
+    // 不再用「出现 Markdown 标题」当信号 —— 过程正文里也常有标题，一提一降会让正文在
+    // 链内外反复横跳。带思考的消息，最终归属一律交给整轮结束时的 final 标记决定。
+    const promotable = !streaming || !sawThink
     if (promotable) {
       finalTextIdx = segments.length - 1
       const cut = m ? (raw[m.index] === '#' ? m.index : m.index + 1) : -1
@@ -1583,7 +1565,6 @@ export function renderSegmentsFor(segments: NonNullable<AgentMessage['segments']
         closed={!streaming}
         isStreaming={streaming && !o.thinkDone && !hasTailTools && lastSeg?.kind === 'think'}
         msgStreaming={streaming}
-        bodyAppeared={finalTextIdx >= 0}
         streamStartAt={o.streamStartAt}
         runTotalMs={o.runTotalMs}
         meta={o.meta}

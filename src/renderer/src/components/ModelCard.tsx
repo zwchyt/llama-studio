@@ -14,8 +14,8 @@ import ParamsModal from './ParamsModal'
 import { useBubbleTip } from './useBubbleTip'
 interface Props { card: CardState; style?: React.CSSProperties }
 export default function ModelCard({ card, style }: Props) {
-  const { updateCard, setCardStatus, removeCard, backends, activeBackend, commandsSchema, setShowCreateModal, clearModelMetrics } = useStore(
-    s => ({ updateCard: s.updateCard, setCardStatus: s.setCardStatus, removeCard: s.removeCard, backends: s.backends, activeBackend: s.activeBackend, commandsSchema: s.commandsSchema, setShowCreateModal: s.setShowCreateModal, clearModelMetrics: s.clearModelMetrics }),
+  const { updateCard, setCardStatus, removeCard, backends, activeBackend, commandsSchema, setShowCreateModal } = useStore(
+    s => ({ updateCard: s.updateCard, setCardStatus: s.setCardStatus, removeCard: s.removeCard, backends: s.backends, activeBackend: s.activeBackend, commandsSchema: s.commandsSchema, setShowCreateModal: s.setShowCreateModal }),
     shallow
   )
   const [showMenu, setShowMenu] = useState(false)
@@ -156,7 +156,7 @@ export default function ModelCard({ card, style }: Props) {
       const remote = remoteOfCard(card, st.modelEndpoints)
       if (isRunning) {
         setCardStatus(card.template.id, 'idle')
-        clearModelMetrics(card.template.id)
+        // 指标保留到最后读数，停机不清空；下次启动由计数器回退自动归零重置
         if (ep?.kind === 'local-port') void window.api.detachEndpoint(card.template.id).catch(() => {})
         notify(!ep ? '已停用（这张卡没有关联端点了，请到「外部端点」页重新添加）'
           : remote ? `已停用 ${ep.name}` : `已断开 :${ep.port}（那边的服务没有被关掉）`)
@@ -181,7 +181,7 @@ export default function ModelCard({ card, style }: Props) {
     if (isRunning) {
       // optimistic update: update UI immediately for zero-latency
       setCardStatus(card.template.id, 'idle')
-      clearModelMetrics(card.template.id)
+      // 指标保留到最后读数，停机不清空；下次启动由计数器回退自动归零重置
       const { activeChatPort, clearActiveChat } = useStore.getState()
       if (activeChatPort === card.template.serverPort) clearActiveChat()
       const res = await safeCall(() => window.api.stopModel(card.template.id), '停止模型失败')
