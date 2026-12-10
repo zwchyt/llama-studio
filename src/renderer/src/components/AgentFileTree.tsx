@@ -169,7 +169,9 @@ export default memo(function AgentFileTree({ workspaceDir, onPreviewFile, onSend
     panel.style.transition = 'none'
     panel.style.width = before + 'px'
     void panel.offsetWidth
-    panel.style.transition = 'width .2s cubic-bezier(.4, 0, .2, 1)'
+    // 收起比展开慢一档：展开要跟手（点了就要看见东西出来），收起是「让位」，
+    // 面板从宽变窄时边框猛地往回缩会显得突兀——280ms 让它滑回去。
+    panel.style.transition = `width ${to < before ? 280 : 200}ms cubic-bezier(.4, 0, .2, 1)`
     panel.style.width = to + 'px'
     // release 先声明：它被 onEnd 调用时 onEnd 必然已就位；写成 function 声明反而会让
     // TS 认为可能在上面的 !panel 窄化之前被调用，闭包里 panel 退回可空。
@@ -264,6 +266,15 @@ export default memo(function AgentFileTree({ workspaceDir, onPreviewFile, onSend
     // expanded 快照整体覆盖，快速连续展开两个目录时后完成的一次会把
     // 先完成的展开状态抹掉（lost update，目录「自动收回」）。
     if (expandedRef.current.has(node.path)) {
+      // 根目录没有退场动画（见 CSS 的 --root）：内容同帧卸载。但面板宽度的过渡还得留——
+      // 起点必须在卸载前量（markPanelWidth），否则 DOM 更新后 fit-content 已经变窄，
+      // FLIP 拿不到旧宽，面板就是「闪一下缩回去」。普通目录的这一步在 beginExit 的
+      // 定时器回调里做，根目录没有那段等待，所以在这里补。
+      if (node.path === workspaceDir) {
+        markPanelWidth()
+        setExpanded(prev => { const s = new Set(prev); s.delete(node.path); return s })
+        return
+      }
       // 不调 markPanelWidth：退场期间容器仍挂载，面板宽度不变，
       // 量了会让下一次 FLIP 效应拿到「新旧相同」而空跑一段。
       beginExit(node.path, node.children?.length ?? 0)
@@ -294,7 +305,7 @@ export default memo(function AgentFileTree({ workspaceDir, onPreviewFile, onSend
     }
 
     setExpanded(prev => new Set(prev).add(node.path))
-  }, [onPreviewFile, fetchChildren, markPanelWidth, beginExit, cancelExit])
+  }, [onPreviewFile, fetchChildren, markPanelWidth, beginExit, cancelExit, workspaceDir])
 
   // 根目录加载（workspaceDir 变化时）
   useEffect(() => {
@@ -582,7 +593,9 @@ export default memo(function AgentFileTree({ workspaceDir, onPreviewFile, onSend
             靠 --out 类切到退场动画：动画名不同 → 必然新建；卸载后再展开又是全新节点。 */}
         {node.isDir && (isExpanded || isClosing) && (
           <div
-            className={`file-tree-children${isClosing ? ' file-tree-children--out' : ''}`}
+            /* level 0 = 项目根目录：不加逐行级联（--root 关掉动画）。根节点是「打开文件树」
+               的第一屏，整棵树一行行滑下来更像加载过程；逐行展开只在点开子目录时才有意义。 */
+            className={`file-tree-children${isClosing ? ' file-tree-children--out' : ''}${level === 0 ? ' file-tree-children--root' : ''}`}
             /* 行数交给 CSS：退场级联要按「倒数第几行」排（自下而上卷走，与容器高度
                从下沿收起的方向一致），只给每行正序号算不出倒数。 */
             style={{ '--file-tree-count': node.children?.length ?? 0 } as React.CSSProperties}

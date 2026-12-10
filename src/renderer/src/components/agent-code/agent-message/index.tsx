@@ -36,6 +36,7 @@ import { fmtCompactTok, fmtThinkDur, formatDuration } from '../utils/format'
 import type { AgentMsgRowActions, RenderSegmentsOpts, AniIconHandle } from '../types'
 import type { AgentMessage, Attachment } from '../../../../../shared/types'
 import { useBubbleTip } from '../../useBubbleTip'
+import { useChatTipClamp, type ChatTipAnchor } from '../hooks/useChatTipClamp'
 
 // ── 共享 ResizeObserver ──
 // 用户消息的「是否被截断」要随宽度变化重量：原实现每条消息各建一个 ResizeObserver，
@@ -206,12 +207,14 @@ function SentChip({ label, text, kind, onOpen }: {
 }) {
   // 引用块的正文是 `> 逐行`（发给模型的样子），给人看时去掉前缀
   const shown = kind === 'quote' ? text.replace(/^> ?/gm, '') : text
-  const [tipRect, setTipRect] = useState<DOMRect | null>(null)
+  const [tipAnchor, setTipAnchor] = useState<ChatTipAnchor | null>(null)
   // 悬停桥：离开胶囊延迟关（鼠标可移进卡里滚动阅读），进卡取消，离卡立即关。
   // 只有内容可滚动的卡才延迟关——短内容卡立即关，跨胶囊快速移动不会短暂重叠。
   const tipCloseRef = useRef<number | null>(null)
   const tipCardRef = useRef<HTMLDivElement>(null)
-  const closeTip = useCallback(() => setTipRect(null), [])
+  const closeTip = useCallback(() => setTipAnchor(null), [])
+  // 预览卡定位：整体钳在会话区（.agent-code-chat）边框内，不伸出右缘盖住右侧面板
+  const tipStyle = useChatTipClamp(tipAnchor, tipCardRef)
   return (
     <>
       <span
@@ -221,7 +224,13 @@ function SentChip({ label, text, kind, onOpen }: {
         tabIndex={0}
         onMouseEnter={e => {
           if (tipCloseRef.current) { clearTimeout(tipCloseRef.current); tipCloseRef.current = null }
-          setTipRect(e.currentTarget.getBoundingClientRect())
+          // 会话区矩形一并缓存：预览卡 portal 到 body，渲染时拿不到宿主边界。
+          // 用 closest 而不是全局 query，多视图并存时也不会认错容器。
+          const hostEl = e.currentTarget.closest('.agent-code-chat')
+          setTipAnchor({
+            rect: e.currentTarget.getBoundingClientRect(),
+            host: hostEl ? hostEl.getBoundingClientRect() : null,
+          })
           claimChipTip(closeTip)
         }}
         onMouseLeave={() => {
@@ -233,7 +242,7 @@ function SentChip({ label, text, kind, onOpen }: {
             closeTip()
           }
         }}
-        onClick={() => { setTipRect(null); onOpen?.(label, shown) }}
+        onClick={() => { setTipAnchor(null); onOpen?.(label, shown) }}
         onKeyDown={e => {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen?.(label, shown) }
         }}
@@ -241,11 +250,11 @@ function SentChip({ label, text, kind, onOpen }: {
         <span className="user-msg-chip-icon" dangerouslySetInnerHTML={{ __html: CHIP_ICON[kind] }} />
         {label}
       </span>
-      {tipRect && createPortal(
+      {tipAnchor && createPortal(
         <div
           ref={tipCardRef}
           className="chat-inline-chip-tip chat-msg-markdown"
-          style={{ left: Math.max(8, Math.min(tipRect.left, window.innerWidth - 380)), top: tipRect.top - 8 }}
+          style={tipStyle}
           onMouseEnter={() => {
             if (tipCloseRef.current) { clearTimeout(tipCloseRef.current); tipCloseRef.current = null }
           }}
@@ -407,8 +416,18 @@ export const UserMessageEntry = React.memo(function UserMessageEntry({ content, 
     const measure = () => setClamped(el.scrollHeight - el.clientHeight > 1)
     measure()
     // 会话栏拖宽、窗口缩放都会让正文重新折行、改变总高：重量一次，
-    // 否则会出现「文字被裁掉却点不开」的消息
-    return observeResize(el, measure)
+    // 否则会出现「文字被裁掉却点不开」的消息。
+    // 但要等宽度稳定再量：右侧面板开合 / 拖拽时聊天区宽度是逐帧变化的，而
+    // scrollHeight 读取是强制重排——每帧一次、每条消息一次，足以把开合动画拖卡。
+    let timer = 0
+    const cleanup = observeResize(el, () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(measure, 120)
+    })
+    return () => {
+      window.clearTimeout(timer)
+      cleanup()
+    }
   }, [bodyText])
   // 选正文不算点开：拖出选区后浏览器仍会在 mouseup 之后补发一次 click，那次放过
   const openFull = (e: React.MouseEvent) => {

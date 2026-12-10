@@ -851,6 +851,14 @@ html.is-panel-resizing .agent-think-body .table-node {
   content: attr(data-placeholder);
   color: var(--text-muted);
   pointer-events: none;
+  /* 窄栏下提示文字不折行：单行超出改省略号。inline-block 保持行内不独占行，
+     聚焦时本伪元素 content:none，不参与编辑、不影响光标。 */
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-input-editor:focus[data-empty="true"]::before {
@@ -984,6 +992,8 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
 }
 
 /* 胶囊悬停预览卡：portal 到 body（输入区 overflow 会裁），固定定位在胶囊正上方。
+   位置由 useChatTipClamp 钳在会话区（.agent-code-chat）边框内——只按视口收边的话，
+   锚点靠右时卡片会伸出会话区右边框、盖住右侧文件树/预览面板。
    pointer-events 开启：内容超长出滚动条时鼠标可以移进卡里上下滚动阅读——
    配合调用方的悬停桥（离开胶囊延迟关、进卡取消、离卡即关）实现。 */
 .chat-inline-chip-tip {
@@ -1521,6 +1531,12 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   display: flex;
   align-items: center;
   gap: 4px;
+  /* 宽度由标签内容撑开、不换行；放不下时内部横向滚动，而不是把标签裁掉。
+     面板的拖拽下限已按标签真实总宽设置，正常到不了需要滚动的地步，
+     这条只作极端窄窗口的兜底。 */
+  width: max-content;
+  min-width: 100%;
+  flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1657,15 +1673,19 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   min-width: 0;
 }
 
-/* 「»」/「+」展开的工作区选择界面：上下竖排四个入口，打开一个不影响其它已开的工作区。
-   入场两层：面板本体先淡入（0.24s），四张卡片再从右侧错峰滑入（各 0.34s、间隔 60ms），
-   形成依次进场的节奏——原先整块只有一条 0.16s 淡入，卡片瞬间全出现，显得"太快"。
+/* 「»」/「+」展开的工作区选择界面：上下竖排五个入口，打开一个不影响其它已开的工作区。
+   面板窄时由下方容器查询收内边距、依次收起快捷键/箭头/徽标——容器本身永远完整可见，
+   不靠把内容裁掉。入场两层：面板本体先淡入（0.45s），五张卡片再从右侧错峰滑入
+   （各 0.55s、间隔 60ms），形成依次进场的节奏——原先整块只有一条 0.16s 淡入，
+   卡片瞬间全出现，显得"太快"。
    卡片用 translate 属性（而非 transform）做位移：hover 抬升用的是 transform，
    两者互不覆盖；fill-mode 用 backwards——delay 期间停在起始帧、结束后回落基线样式，
    不会持续压住 hover 的 transform 过渡。 */
 .agent-code-panel-picker {
   flex: 1;
-  min-width: 240px;
+  /* 不再写死 240px 下限：面板被窗口 / 侧栏压窄时允许继续收缩，
+     内容由容器查询逐级精简（见文末 @container agent-picker）。 */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1674,7 +1694,7 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   padding: 28px 24px;
   background: var(--bg);
   border-left: 1px solid var(--border);
-  animation: panel-picker-in 0.24s ease-out backwards;
+  animation: panel-picker-in 0.45s ease-out backwards;
 }
 
 @keyframes panel-picker-in {
@@ -1710,6 +1730,7 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   align-items: center;
   gap: 12px;
   padding: 16px 20px;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
@@ -1720,7 +1741,7 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform var(--dur-fast) ease;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
   /* 五张卡片错峰滑入：依次进场，节奏见上方注释 */
-  animation: panel-picker-item-in 0.34s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
+  animation: panel-picker-item-in 0.55s cubic-bezier(0.22, 0.8, 0.36, 1) backwards;
 }
 
 .agent-code-panel-picker-item:nth-child(1) {
@@ -1800,6 +1821,11 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
 
 .agent-code-panel-picker-name {
   flex: 1;
+  min-width: 0;
+  /* 面板窄到极限时名称走省略号，而不是把整张卡片撑出容器 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 右侧的快捷键提示与箭头 */
@@ -1833,6 +1859,60 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   padding: 1px 6px;
 }
 
+/* 纯选择界面（没有任何已打开工作区）：默认 360px 下限只适用于有内容的视图。
+   这里没有标签条 / 文件树要保宽，面板可以一直缩到窗口实际可用宽度；
+   内容由下方容器查询逐级精简，容器自身不会被裁掉。 */
+.agent-code-right-collapser.picker-only {
+  min-width: 0;
+}
+
+/* 选择界面容器查询：按右栏实际宽度收放五张卡片。
+   容器只挂 .picker-host（仅 menu 模式——此时右栏只有选择界面）：
+   不给整个右栏常驻 layout containment，避免影响其它视图里的 fixed 浮层。 */
+.agent-code-right-body.picker-host {
+  container-type: inline-size;
+  container-name: agent-picker;
+}
+
+@container agent-picker (max-width: 300px) {
+  .agent-code-panel-picker {
+    padding: 18px 12px;
+    gap: 10px;
+  }
+
+  .agent-code-panel-picker-item {
+    padding: 12px;
+    gap: 8px;
+    font-size: 13.5px;
+  }
+}
+
+@container agent-picker (max-width: 230px) {
+  .agent-code-panel-picker {
+    padding: 12px 8px;
+    gap: 8px;
+  }
+
+  .agent-code-panel-picker-item {
+    padding: 10px 8px;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+
+  /* 先收起快捷键与箭头：名称是必须保留的信息 */
+  .agent-code-panel-picker-key,
+  .agent-code-panel-picker-arrow {
+    display: none;
+  }
+}
+
+@container agent-picker (max-width: 160px) {
+  .agent-code-panel-picker-tag {
+    display: none;
+  }
+}
+
+
 .agent-code-warning {
   display: inline-flex;
   align-items: center;
@@ -1859,8 +1939,6 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   flex: 1;
   display: flex;
   position: relative;
-  /* 与 .agent-code-view 同一个理由：这一层的左缘同样压在 220，
-     不外延 24px 的话卡片投影还是会被它切回来，外层放开也没用（嵌套裁取的是交集）。 */
   overflow: clip;
   overflow-clip-margin: 24px;
   min-height: 0;
@@ -1913,12 +1991,35 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
    面板实际宽度脱节时，旧算法会让手柄脱锚漂向聊天区甚至越过 body 左边界 */
 .agent-code-right-slot {
   position: relative;
-  /* 所有模式都可收缩（原仅 panel-resizable 收缩、文件树模式 shrink:0）：文件树视图
-     默认带预览列后面板更宽，窗口较窄时由槽吸收差额（聊天区有 300px 下限），
-     配合面板 max-width 封顶，避免整行溢出被 body 右缘切断 */
-  flex-shrink: 1;
-  min-width: 0;
+  /* 槽的宽度跟着面板的「目标宽度」走，并用与面板相同的时长做 flex-basis 过渡：
+     收起时 basis → 0、collapser 的负 margin → 面板宽度，两者同步缓慢收拢，
+     不会出现面板滑出后槽还占着一条空白带、也不会瞬间跳变。
+     窗口过窄时仍可被 flex-shrink 压缩（min-width 见下）。 */
+  flex: 0 1 calc(var(--agent-right-width, 480px) + 16px);
+  /* 槽不能比面板的最小宽度更窄：--agent-panel-min-w 是按当前视图实测的（变更模式会把
+     .agent-git-header 的自然宽度算进去，比文件树/预览模式大），切到变更时面板被 min-width
+     撑宽、槽却还按 --agent-right-width 算，面板就会溢出槽外、右边框顶到窗口右缘。
+     16 = 面板自身左右 margin（全局 border-box，margin 不算进 width）。 */
+  min-width: calc(var(--agent-panel-min-w, 360px) + 16px);
   display: flex;
+  /* min-width 也要一起过渡：收起态它是 0（否则槽被下限钉住、面板滑不出去），展开时若
+     瞬间跳回实际下限，槽会先一步撑开、面板再滑进来——中间那一下就是「卡一下」。
+     和 flex-basis 同参数，槽宽 = max(两者) 才会平滑增长。 */
+  transition: flex-basis var(--agent-right-collapse-dur, 0.45s) ease, min-width var(--agent-right-collapse-dur, 0.45s) ease;
+}
+
+/* 面板收起：槽位宽度同步归零（过渡由上面的 flex-basis transition 负责）。
+   min-width 必须一起归零，否则上面那条下限会把槽钉住、面板滑不出去。 */
+.agent-code-right-slot:has(> .agent-code-right-collapser.collapsed) {
+  flex-basis: 0;
+  min-width: 0;
+}
+
+/* 正在拖拽调宽：槽的 flex-basis 必须瞬时跟随指针。
+   有过渡的话槽会追着上一帧宽度缓动，面板左缘（手柄）与指针脱节，
+   表现为拖动时面板“缩不跟手 / 位置漂移”。收起动画的过渡在拖拽期间一律关掉。 */
+.agent-code-right-slot:has(> .agent-code-right-edge-handle.agent-code-resize-handle--active) {
+  transition: none;
 }
 
 .agent-code-right-edge-handle {
@@ -1992,7 +2093,10 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 300px;
+  /* 下限由底部工具栏的固有宽度反推：内缩 54×2 + field/margin 留白 + 工具栏约 480px
+     （图标×3 + 上下文徽章 + 模型按钮≥96 + 思考 + 档位 + 搜索 + 发送 + gap）。
+     低于此宽度时搜索/发送等按钮会被挤出输入框边框（nowrap + flex-shrink:0 不允许收缩）。 */
+  min-width: 680px;
   overflow: hidden;
   position: relative;
   background: var(--bg);
@@ -2046,7 +2150,10 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  min-width: 0;
+  /* 面板缩到此宽即停：默认 360px；工作区标签栏测量到「五个标签排开所需宽度」后
+     由 JS 写入 --agent-panel-min-w 覆盖，保证标签全开时缩到下限仍完整可见不被裁。
+     与 max-width 并存时 min-width 优先——窗口再缩也不变形，超出部分由 body 裁切。 */
+  min-width: var(--agent-panel-min-w, 360px);
   min-height: 0;
   overflow: hidden;
   /* 以槽为上限（100% = 槽内容宽，16 = 自身左右 margin）：文件树视图也封顶——
@@ -2059,7 +2166,7 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
      负 margin 一路拉到 0，展开途中每帧重算就会把面板从 ~0px 挤压到终宽——头部那些
      flex-shrink:0 的 +N −M 与状态徽章因此逐帧被挤出去再弹回（就是展开时的抖动）。
      收起方向由 .collapsed 自己把这一项的延迟归零，仍是首帧解除封顶。 */
-  transition: margin-right var(--agent-right-collapse-dur, 0.25s) ease, width var(--agent-right-collapse-dur, 0.25s) ease, opacity 0.2s ease, max-width 0s linear var(--agent-right-collapse-dur, 0.25s);
+  transition: margin-right var(--agent-right-collapse-dur, 0.45s) ease, width var(--agent-right-collapse-dur, 0.45s) ease, opacity 0.4s ease, max-width 0s linear var(--agent-right-collapse-dur, 0.45s);
   margin: 8px;
   border-radius: var(--radius, 10px);
   /* 描边留宽不留色；左边不占宽，让工作区分隔线贴住容器左缘（否则有 1.5px 细缝） */
@@ -2088,16 +2195,20 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   /* 宽度冻结为收起前实测值：文件树视图收起的第一帧树就 display:none（treeHidden 含
      !treeOpen，防关闭浏览器/终端时树在淡出中闪一下），内容驱动宽度会从「树+预览」
      骤降到只剩预览——不冻结的话实际滑动距离变短、提前出屏，收起速度就比变更/终端/
-     浏览器这些内容宽度不变的工作区快一截。冻结后位移=实测宽度、全程滑满，速度一致。 */
-  width: var(--agent-right-collapse-offset, 480px);
-  margin-right: calc(-1 * (var(--agent-right-collapse-offset, 480px) + 16px));
+     浏览器这些内容宽度不变的工作区快一截。冻结后位移=实测宽度、全程滑满，速度一致。
+     兜底值取 --agent-right-width 而不是写死的 480：JS 的实测（ResizeObserver）在
+     collapsed 态是跳过的，所以「第一次打开面板」时这个变量还没有值，只能吃兜底。
+     若兜底 480 与真实宽度（比如 600）不符，展开动画会一边滑一边把面板从 480 拉到 600
+     ——那一下就是首次打开时的抖动；之后有了实测值就不再发生。 */
+  width: var(--agent-right-collapse-offset, var(--agent-right-width, 480px));
+  margin-right: calc(-1 * (var(--agent-right-collapse-offset, var(--agent-right-width, 480px)) + 16px));
   /* 收起期间解除 panel-resizable 的 max-width: calc(100% - 16px) 封顶：该封顶以槽宽为
      基准，槽随 margin 收缩时会把面板横向挤压变窄；解除后面板以真实宽度整体滑出。
      （JS 侧的 ResizeObserver 在收起态也会跳过测量，见 AgentPreviewSlot.tsx。） */
   max-width: none;
   /* 目的地状态自己声明 transition：基础规则里 max-width 带一整段延迟（为展开服务），
      收起必须在首帧就解除封顶，否则等于把同一个抖动搬到收起方向。 */
-  transition: margin-right var(--agent-right-collapse-dur, 0.25s) ease, width var(--agent-right-collapse-dur, 0.25s) ease, opacity 0.2s ease, max-width 0s linear 0s;
+  transition: margin-right var(--agent-right-collapse-dur, 0.45s) ease, width var(--agent-right-collapse-dur, 0.45s) ease, opacity 0.4s ease, max-width 0s linear 0s;
   opacity: 0;
   pointer-events: none;
 }
@@ -5465,6 +5576,18 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   background: color-mix(in srgb, #f59e0b 12%, transparent);
 }
 
+/* 自动换行开关的激活态（与注释按钮同套路：强调色字 + 淡强调色底）。
+   蓝色与正文里的文件引用一致，表示「这是当前生效的阅读模式」。 */
+.agent-code-preview-wrap.active {
+  color: #2f7fd4;
+  background: color-mix(in srgb, #2f7fd4 12%, transparent);
+}
+
+html.theme-dark .agent-code-preview-wrap.active {
+  color: #6cb6ff;
+  background: color-mix(in srgb, #6cb6ff 16%, transparent);
+}
+
 .agent-code-preview-annotate-count {
   position: absolute;
   top: -3px;
@@ -8812,14 +8935,16 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
   /* 折叠胶囊（.chat-input-fold）的定位锚点 */
 }
 
-/* ③ 底部按钮行：文件目录 + 模型列表（左）… 发送（右） */
+/* ③ 底部按钮行：文件目录 + 模型列表（左）… 发送（右）。
+   强制单行：缩窄时只让模型名称收缩出省略号，图标/思考/发送等固定部件永不换行、不缩小。 */
 .agent-code-view .chat-input-tools {
   display: flex;
   align-items: center;
   gap: 2px;
-  overflow: visible;
-  /* 会话区缩窄时：文本控件先收缩省略，仍放不下则整组换行，组件绝不互相重叠 */
-  flex-wrap: wrap;
+  /* 单行：宽度不够时由模型名收缩兜底（min-width 限制下按钮不会溢出工具栏）。
+     不能加 overflow:hidden——模型/思考/搜索的弹出菜单都是 absolute 定位在
+     工具栏内部，裁切会把弹窗整个剪掉。 */
+  flex-wrap: nowrap !important;
 }
 
 .agent-code-view .chat-input-tools>* {
@@ -8885,6 +9010,45 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
 .agent-code-view .chat-input-tools .chat-search-switch {
   display: flex;
   min-width: 0;
+}
+
+/* 模型按钮外层的弹层锚点：它是工具栏里唯一可收缩的元素（模型名变短出省略号）；
+   锚点自身不许缩、内部按钮不许缩，收缩全部由名称文字承担。 */
+.chat-model-anchor {
+  flex-shrink: 0 !important;
+  min-width: 0;
+}
+
+/* !important：旧选择器 .chat-input-row .chat-model-dropdown 里已有 min-width:0 且同权重，
+   普通写法按文件顺序会被它压住。不设固定 min-width：按钮宽度完全由内容决定，
+   硬下限会把按钮撑得比文字宽、右侧留白。不挤压由会话区 680px 下限保证；
+   超长模型名走内部文字省略号（见 .chat-model-dropdown-name）。 */
+.chat-model-anchor > .chat-model-dropdown {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+}
+
+/* 名称文字作为 flex 子项：授权收缩，长名才能被省略号截断而不是撑开按钮 */
+.chat-model-dropdown-name {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+/* 工具栏固定部件：除模型名容器外，所有子元素（图标/思考/搜索/分支等）
+   一律不缩小；模型名锚点保持可收缩（见上方 flex-shrink:0 处调整）。 */
+.agent-code-view .chat-input-tools>* {
+  flex-shrink: 0 !important;
+}
+
+/* 唯一例外：模型名称锚点——窗口缩窄时只有它收缩，内部文字出省略号。
+   与内部按钮一致不设 min-width，宽度随内容自然贴合；挤压问题由会话区 680px 下限兜底。 */
+.agent-code-view .chat-input-tools .chat-model-anchor {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
 }
 
 .chat-branch-trigger,
@@ -10780,6 +10944,17 @@ html.theme-dark .user-msg-lightbox {
   background: var(--bg);
 }
 
+/* 图标型下拉按钮（Diff 显示模式 / 跳转文件）：禁止收缩——按钮框被 flex 压扁时
+   里面的 SVG 会溢出框外、叠到相邻按钮上（面板缩窄时头部一排图标互相重叠即此）。
+   带文字的作用域按钮（含 .agent-git-menu-text）仍保留收缩 + 省略号能力。 */
+.agent-git-menu-btn:not(:has(.agent-git-menu-text)) {
+  flex-shrink: 0;
+}
+
+.agent-git-menu-btn svg {
+  flex-shrink: 0;
+}
+
 .agent-git-menu-btn.on {
   background: var(--surface-hover, rgba(128, 128, 128, 0.15));
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
@@ -11381,7 +11556,12 @@ html.theme-dark .user-msg-lightbox {
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  flex-shrink: 0;
+  /* 必须允许收缩：写死 flex-shrink:0 时面板一窄，文件名就溢出叠到右侧
+     统计/徽标/按钮上（截图里的「文件名叠 JSON/TS 徽标」即此）。 */
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   position: relative;
   top: 1px;
 }
@@ -11967,6 +12147,17 @@ html.theme-dark .user-msg-lightbox {
   overflow-wrap: break-word;
 }
 
+/* Markdown 渲染态的自动换行：正文段落本来就会折（上面那条 overflow-wrap），
+   这里补的是代码块 —— <pre> 默认不折行、只能横向滚动，开关打开后跟着折。
+   行窗口渲染（长代码）的行盒也要一起折，否则两种分支表现不一致。 */
+.agent-code-preview-md.is-wrap .markstream-react pre,
+.agent-code-preview-md.is-wrap .markstream-react pre code,
+.agent-code-preview-md.is-wrap .chat-code-window .agent-window-row {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: hidden;
+}
+
 
 .file-tree {
   flex: 1;
@@ -12362,6 +12553,15 @@ html.theme-dark .user-msg-lightbox {
     opacity: 0;
     transform: translateY(-12px);
   }
+}
+
+/* 项目根目录（level 0）：入场 / 退场都不做动画，直接出现和消失。
+   根节点是「打开文件树」的第一屏，整棵树逐行滑下来更像加载过程而不是展开动作；
+   逐行级联只留给点开子目录——那时用户才需要「这里展开了几行」的空间感。
+   放在 --out 规则之后：两者特异性相同（0,2,0），靠顺序覆盖退场动画。 */
+.file-tree-children.file-tree-children--root,
+.file-tree-children.file-tree-children--root>div:nth-child(-n + 24)>.file-tree-node {
+  animation: none;
 }
 
 .file-tree-arrow {

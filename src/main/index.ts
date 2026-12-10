@@ -182,6 +182,21 @@ app.whenReady().then(() => {
     if (win?.isMaximized()) win.unmaximize(); else win?.maximize()
   })
   ipcMain.handle('window-close', (e) => BrowserWindow.fromWebContents(e.sender)?.close())
+  // 动态窗口最小宽度：渲染进程按「打开的右侧面板标签数」算出内容所需宽度后调这里。
+  // 只放宽不收紧下限的基础值（900），收起面板/切视图时由渲染进程传回基础值恢复。
+  ipcMain.handle('window-set-min-width', (e, width: number) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win || !Number.isFinite(width)) return
+    const minW = Math.max(900, Math.round(width))
+    const [, height] = win.getMinimumSize()
+    win.setMinimumSize(minW, height)
+    // 窗口当前比新下限还窄（如收起状态下缩窄窗口后再展开面板）：同步放大窗口，
+    // 否则内容装不下、面板仍被裁。最大化/全屏状态不干预。
+    if (!win.isMaximized() && !win.isFullScreen()) {
+      const [w, h] = win.getSize()
+      if (w < minW) win.setSize(minW, h)
+    }
+  })
   // ── 拦截 webview guest contents 的新窗口请求，在当前 webview 中导航 ──
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {

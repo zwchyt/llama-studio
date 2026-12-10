@@ -5,7 +5,7 @@
 // 逻辑与注释均未改动。
 //
 // 自持：openTabs / activeTabPath / htmlViewMode / mdViewMode / htmlAnnotateActive /
-//       htmlAnnotations / tabMenu / previewHighlightLine / previewEditing /
+//       htmlAnnotations / tabMenu / previewHighlight / previewEditing /
 //       previewDraft 共 10 个 state，以及 htmlPreviewRef / tabMenuRef /
 //       previewJumpRef / openTabsRef 四个 ref。
 // 外部输入：仅 setRightPanelMode（打开文件时把右侧面板切回「文件」模式）。
@@ -91,8 +91,19 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
   // 点击 diff 行 → 打开源文件并跳到对应行：记录待跳转目标（内容渲染完成后由 effect 滚动+高亮）。
   // 点击 diff 行 → 打开源文件并跳到对应行：按 path 记待跳转行（内容渲染完成后由 effect 滚动+高亮）。
   // 用 Map 而不是单个值：快速连点两个文件时前一个请求不会被后一个覆盖掉。
-  const previewJumpRef = useRef<Map<string, number>>(new Map())
-  const [previewHighlightLine, setPreviewHighlightLine] = useState<number | null>(null)
+  // 跳转意图：start 必填，end 可选。单行引用只有 start，范围引用（`a.ts:10-15`）两者都有，
+  // 预览据此做整行多行高亮。
+  const previewJumpRef = useRef<Map<string, { start: number; end?: number }>>(new Map())
+  const [previewHighlight, setPreviewHighlight] = useState<{ start: number; end?: number } | null>(null)
+  // 预览自动换行：纯界面偏好，走 localStorage（与 agent-git-view 同一套路）。
+  // 默认开——长行不换行时只能横向滚动，读代码/日志得来回拖下方的滚动条。
+  const [previewWordWrap, setPreviewWordWrapState] = useState<boolean>(() => {
+    try { return window.localStorage.getItem('agent-preview-wordwrap') !== 'off' } catch { return true }
+  })
+  const setPreviewWordWrap = useCallback((v: boolean) => {
+    setPreviewWordWrapState(v)
+    try { window.localStorage.setItem('agent-preview-wordwrap', v ? 'on' : 'off') } catch { /* 存储不可用 */ }
+  }, [])
   // 性能优化：避免删除项目/切换会话时重复触发 codemap 构建与工作区同步
 
 
@@ -344,9 +355,9 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
     if (tab?.stale) void refreshPreviewIfChanged(activeTabPath)
   }, [previewEditing, activeTabPath, refreshPreviewIfChanged])
 
-  // jumpLine：来自 diff 行点击，内容渲染完成后滚到该行。普通打开不传——同时把该路径上
-  // 残留的陈旧跳转清掉，否则「上次没消费掉的跳转」会劫持这次普通打开。
-  const openPreview = useCallback(async (path: string, panelMode: PanelView = 'files', jumpLine?: number) => {
+  // jump：来自 diff 行点击 / 正文文件引用，内容渲染完成后滚到该行（带 end 时整段高亮）。
+  // 普通打开不传——同时把该路径上残留的陈旧跳转清掉，否则「上次没消费掉的跳转」会劫持这次普通打开。
+  const openPreview = useCallback(async (path: string, panelMode: PanelView = 'files', jump?: { start: number; end?: number }) => {
     previewJumpRef.current.delete(path)
     const name = baseName(path)
     // 类型判定统一走 kindOf（优先级 image > pdf > docx > doc > 文本，见 utils/fileKind）
@@ -370,7 +381,7 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
       return [...prev, { path, name, content: null, lines: null, truncated: false, loading: !legacyDoc, error: legacyDoc ? LEGACY_DOC_ERROR : null, isImage, imageDataUrl: null, isBinaryDoc: isPdf || binaryDoc, isPdf, pdfData: null }]
     })
     setActiveTabPath(path)
-    if (jumpLine != null) previewJumpRef.current.set(path, jumpLine)
+    if (jump) previewJumpRef.current.set(path, jump)
     if (legacyDoc) return
     // 图片：读为 data URL 直接渲染 <img>，不当文本读（二进制会被拒）
     if (isImage) {
@@ -601,18 +612,21 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
     return () => window.removeEventListener('message', onMsg)
   }, [isPreviewHtml, htmlViewMode])
 
-  // 打开源文件并跳转到指定行（供 Git diff 行点击使用）。
+  // 打开源文件并跳转到指定行（供 Git diff 行点击、正文文件引用使用）。
   // 跳转意图交给 openPreview 记录，内容渲染完成后由 useAgentViewEffects 的跳行 effect 滚动 + 高亮。
-  const openPreviewAtLine = useCallback(async (absPath: string, line: number) => {
-    setPreviewHighlightLine(null)
-    await openPreview(absPath, 'files', line)
+  // endLine 只在正文的「范围引用」（`a.ts:10-15`）时给：整段整行高亮；不给就是单行。
+  // panelMode：'files' 会把左侧文件树一起拉出来（占掉右面板近一半宽度），
+  // 从正文跳过来时传 'preview' 直接在预览区打开。
+  const openPreviewAtLine = useCallback(async (absPath: string, line: number, endLine?: number, panelMode: PanelView = 'files') => {
+    setPreviewHighlight(null)
+    await openPreview(absPath, panelMode, { start: line, end: endLine })
   }, [openPreview])
 
   // 打开文件的通用回调（可选跳转到指定行）：Git 变更面板与工具卡（Read 文件名跳读取起始行）共用。
   // 用 useCallback 固定引用——此前内联箭头每次渲染新建，击穿 AgentGitDiff 内部文件块的 memo，
   // 导致点一次按钮就对全部 diff 行重跑高亮计算。
-  const openFileAtLine = useCallback((abs: string, line?: number) => {
-    if (line != null) void openPreviewAtLine(abs, line)
+  const openFileAtLine = useCallback((abs: string, line?: number, endLine?: number) => {
+    if (line != null) void openPreviewAtLine(abs, line, endLine)
     else void openPreview(abs)
   }, [openPreviewAtLine, openPreview])
 
@@ -622,7 +636,8 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
     htmlAnnotateActive, setHtmlAnnotateActive, htmlAnnotations, setHtmlAnnotations,
     injectHtmlAnnotate, toggleHtmlAnnotate, clearHtmlAnnotations, removeHtmlAnnotation,
     htmlPreviewRef, tabMenu, setTabMenu, tabMenuRef, previewJumpRef,
-    previewHighlightLine, setPreviewHighlightLine,
+    previewHighlight, setPreviewHighlight,
+    previewWordWrap, setPreviewWordWrap,
     previewEditing, setPreviewEditing, previewDraft, setPreviewDraft,
     isPreviewHtml, isPreviewMarkdown, htmlPreviewSrcDoc, inlineLocalImages,
     openPreview, openPreviewAtLine, openFileAtLine, openMemoryImage, openMemoryText, loadMorePreview,

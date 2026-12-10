@@ -59,6 +59,13 @@ export function useAgentPanels({ rightPanelMode }: {
     // 变更模式：顶栏「N 个文件 +32 −43」统计在 header overflow:hidden 下会先被裁掉，
     // 同样实测 header 内容自然宽度（含被省略号压缩的部分）作为下限。
     getMin: () => {
+      // 面板外壳有 CSS min-width（默认 360px；工作区标签栏测量到「五个标签排开所需宽度」
+      // 后由 JS 写入 --agent-panel-min-w）。它是硬下限：拖拽下限比它小时，宽度虽然设下去了，
+      // 面板却被 min-width 撑住 —— 面板比槽宽，溢出到槽外，右边框被推到窗口右缘，
+      // 表现就是「缩小时边框突然跳出去」。所以这里以实测 min-width 兜底。
+      const panelEl = document.querySelector('.agent-code-right-collapser') as HTMLElement | null
+      const cssMin = panelEl ? Math.ceil(parseFloat(getComputedStyle(panelEl).minWidth) || 0) : 0
+      const floor = (w: number): number => Math.max(w, cssMin)
       if (rightPanelMode === 'terminal') {
         // 终端标题栏布局：标签区（可缩可滚，flex:0 1 auto）+ cwd 输入框（弹性，
         // 随手柄伸缩）+ 右侧按钮组（绝对定位，不在流内，只由 tabbar 的
@@ -76,7 +83,7 @@ export function useAgentPanels({ rightPanelMode }: {
           (parseFloat(wcs.marginLeft) || 0) +
           (parseFloat(bcs.paddingRight) || 0),
         )
-        return w > 0 ? w + 6 : RIGHT_MIN
+        return floor(w > 0 ? w + 6 : RIGHT_MIN)
       }
       if (rightPanelMode === 'diff') {
         const header = document.querySelector('.agent-git-header') as HTMLElement | null
@@ -97,7 +104,7 @@ export function useAgentPanels({ rightPanelMode }: {
         // 顶栏五区（作用域/统计/显示模式/跳转/收起）实测能到 ~410px，不设上限就再也拖不到原来的窄度；
         // 作用域名与统计文字都带省略号可压缩，所以这里按 360 封顶。
         const w = Math.min(Math.ceil(natural), 360)
-        return w > 0 ? w + 4 : RIGHT_MIN
+        return floor(w > 0 ? w + 4 : RIGHT_MIN)
       }
       if (rightPanelMode === 'browser') {
         // 浏览器模式：中间行（导航按钮 + URL 栏）宽度不足时会溢出 padding 区，
@@ -127,14 +134,35 @@ export function useAgentPanels({ rightPanelMode }: {
           }
         })
         const w = Math.ceil(parseFloat(tcs.paddingLeft) + mid + parseFloat(tcs.paddingRight))
-        return w > 0 ? w + 4 : RIGHT_MIN
+        return floor(w > 0 ? w + 4 : RIGHT_MIN)
       }
-      return RIGHT_MIN
+      // 顶部工作区标签栏（变更/文件树/预览/浏览器…）：五个标签全开时，面板宽度
+      // 不能小于它们排开的真实总宽，否则右侧标签被裁。逐个累加标签自然宽度+间距
+      // （标签 flex-shrink:0，不受当前面板宽度影响；不能用 scrollWidth/clientWidth，
+      //  它们等于被拉伸后的当前宽度，会把下限钳死在放大值）。取它与各模式下限的
+      //  较大者——既保证标签完整可见，又保留终端/变更/浏览器各自的专门下限。
+      const tabs = document.querySelector('.agent-code-panel-tabs') as HTMLElement | null
+      let tabsMin = 0
+      if (tabs && tabs.children.length > 0) {
+        const cs = getComputedStyle(tabs)
+        const gap = parseFloat(cs.columnGap || cs.gap) || 0
+        const headPad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+        let natural = headPad
+        const kids = [...tabs.children] as HTMLElement[]
+        kids.forEach((k, i) => {
+          natural += k.getBoundingClientRect().width
+          if (i < kids.length - 1) natural += gap
+        })
+        tabsMin = Math.ceil(natural)
+      }
+      return floor(tabsMin > 0 ? Math.max(tabsMin, RIGHT_MIN) : RIGHT_MIN)
     },
     getInitial: () => {
       try {
         const v = Number(window.localStorage.getItem('agent-right-width') || '')
-        return v && Number.isFinite(v) ? v : 480
+        // 下限 360 = 面板外壳 CSS min-width 的默认值。历史版本允许拖到 260，
+        // 存下的这类小值重开时会被 min-width 撑住、面板比槽宽，右边框溢出到窗口右缘。
+        return v && Number.isFinite(v) ? Math.max(v, 360) : 480
       } catch { return 480 }
     },
     onCommit: (w) => { try { window.localStorage.setItem('agent-right-width', String(w)) } catch { } },

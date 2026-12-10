@@ -35,6 +35,7 @@ import { useAgentMessageHeights } from '../hooks/useAgentMessageHeights'
 import { useAgentVirtualMessages } from '../hooks/useAgentVirtualMessages'
 import { HistorySummaryBubble, TopbarBtn, UserMessageEntry, AgentMessageRow } from '../agent-message'
 import { fmtCompactTok } from '../utils/format'
+import { setFileLinkOpener, setFileLinkWorkspace } from '../../../markdown/fileRefs'
 import AgentContextPanel from '../../AgentContextPanel'
 import AgentMessageSearch from '../../AgentMessageSearch'
 import { AgentTrajectoryPanel } from '../../AgentTrajectoryPanel'
@@ -195,7 +196,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   } = inputDomain
   const {
     htmlAnnotateActive, htmlAnnotations, injectHtmlAnnotate, toggleHtmlAnnotate,
-    clearHtmlAnnotations, removeHtmlAnnotation, openFileAtLine, openPreview, openMemoryImage, openMemoryText, openTabs,
+    clearHtmlAnnotations, removeHtmlAnnotation, openFileAtLine, openPreviewAtLine, openPreview, openMemoryImage, openMemoryText, openTabs,
   } = previewDomain
   const {
     loading, streaming, thinkDone,
@@ -258,6 +259,24 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   // 导航栏在同一个 commit 里先于本组件提交，所以 effect 运行时一定取得到那个节点。
   const [sessionSlot, setSessionSlot] = useState<HTMLElement | null>(null)
   useEffect(() => { setSessionSlot(document.getElementById(AGENT_SESSION_SLOT_ID)) }, [])
+  // ── 正文文件引用的跳转接线 ──
+  // 正文里 `src/foo.ts:42` / [foo.ts](src/foo.ts) / ```ts src/foo.ts:42 的点击，最终都走
+  // 这里的 openPreviewAtLine（与工具卡、Git diff 跳转同一个入口）。markstream 的节点覆写
+  // 组件是全局注册的、拿不到实例 props，所以把「当前工作区根」和「跳转回调」挂到模块级
+  // 快照（见 markdown/fileRefs）。纯聊天模式下 workspaceDir 为空，正文路径不会变成链接。
+  useEffect(() => {
+    setFileLinkWorkspace(activeProject?.workspaceDir || '')
+    return () => setFileLinkWorkspace('')
+  }, [activeProject?.workspaceDir])
+  useEffect(() => {
+    // 面板模式固定 'preview'：'files' 会把左侧文件树一起拉出来，占掉右面板近一半宽度，
+    // 而正文引用要看的是文件内容本身。工具卡 / Git diff 仍走 openFileAtLine 的 'files'。
+    setFileLinkOpener((abs, line, endLine) => {
+      if (line != null) void openPreviewAtLine(abs, line, endLine, 'preview')
+      else void openPreview(abs, 'preview')
+    })
+    return () => setFileLinkOpener(null)
+  }, [openPreviewAtLine, openPreview])
   // 知识库卡「已复制」勾选的复位定时器（8.5）：id 存 ref，卸载时清理，避免卸载后 setState
   const kbCopyTimerRef = useRef<number | null>(null)
   useEffect(() => () => {
@@ -522,7 +541,8 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
       panelAnimSkippedFirst.current = true
       return
     }
-    markPanelAnimating()
+    // 与面板开合动画时长对齐（现在最长约 1.1s）：提前解除钉住会让图表在滑出途中重排
+    markPanelAnimating(1300)
   }, [treeOpen])
 
   // 消息列表元素缓存（useMemo）：目录高亮 / rail 波浪 / 贴底按钮等纯滚动状态变化
@@ -634,6 +654,58 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
     if (prev != null && prev !== sid) return
     maybeRunSendFlight()
   }, [activeSession?.id, activeSession?.messages.length])
+
+  // ── 右栏自动收起 / 自动恢复 ──
+  // 拖动窗口边框缩窄到「会话区下限（680）+ 右栏默认下限（360）」以下时自动收起右栏，
+  // 把宽度整个让给会话区；再放大回来时自动恢复——但只恢复「被自动收起」的那一次。
+  // 用户手动开/合后 autoCollapsedRef 会清零，后续开合完全听用户的。
+  // 两个阈值留 40px 回差，避免在临界点反复开合。
+  const autoCollapsedRef = useRef(false)
+  useEffect(() => {
+    if (treeOpen) autoCollapsedRef.current = false
+  }, [treeOpen])
+  useEffect(() => {
+    const onResize = () => {
+      const body = document.querySelector('.agent-code-body') as HTMLElement | null
+      if (!body) return
+      const w = body.clientWidth
+      if (!treeOpen) {
+        if (autoCollapsedRef.current && w >= 1080) {
+          autoCollapsedRef.current = false
+          setTreeOpen(true)
+        }
+        return
+      }
+      if (w < 1040) {
+        autoCollapsedRef.current = true
+        setTreeOpen(false)
+      }
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [treeOpen, setTreeOpen])
+
+  // ── 回到底部按钮定位 ──
+  // 直接按「会话区底边 → 输入区顶边」的实时距离定位，不依赖可能滞后/缺失的
+  // --chat-input-h。输入区高度会随工具栏、胶囊、窗口宽度变化，窗口收缩时
+  // 旧变量若没跟上，按钮就会落进输入框里。这里同时观察输入区与会话区。
+  const [jumpBtnBottom, setJumpBtnBottom] = useState(84)
+  useLayoutEffect(() => {
+    const input = chatInputAreaRef.current
+    const chat = chatScrollRef.current?.closest('.agent-code-chat') as HTMLElement | null
+    if (!input || !chat) return
+    const apply = () => {
+      const ir = input.getBoundingClientRect()
+      const cr = chat.getBoundingClientRect()
+      setJumpBtnBottom(Math.max(14, Math.round(cr.bottom - ir.top + 14)))
+    }
+    apply()
+    const ro = new ResizeObserver(apply)
+    ro.observe(input)
+    ro.observe(chat)
+    return () => ro.disconnect()
+  }, [])
+
   return (
     <div className="agent-code-view">
       {tipNode}
@@ -1066,7 +1138,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
           {/* 滚动到底部浮动按钮：仅当消息列表较长且用户已向上滚动（非贴底）时显示。
               置于 .agent-code-chat（非滚动容器）内，用 --chat-input-h 变量精确浮在输入框上方。 */}
           {!atBottom && (
-            <button className="agent-code-scroll-bottom-btn" onClick={() => scrollToBottom(true, true)} >
+            <button className="agent-code-scroll-bottom-btn" style={{ bottom: jumpBtnBottom }} onClick={() => scrollToBottom(true, true)} >
               <ChevronDownIcon size={18} />
             </button>
           )}

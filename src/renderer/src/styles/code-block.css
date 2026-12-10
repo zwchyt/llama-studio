@@ -27,7 +27,9 @@
   --cd-edge: #e8eaee;
   --cd-hair: rgba(16, 24, 40, .07);
   --cd-text: #383a42;
-  --cd-lang: #24292f;
+  /* 语言名 / 文件来源标签：浅蓝。取比正文链接（--link #83a9df）更饱和一档的浅蓝，
+     11.5px 小字在 #e9ebee 头部上仍够清楚，又不至于压过正文的 --cd-text。 */
+  --cd-lang: #2f7fd4;
   --cd-muted: #8a93a2;
   --cd-gutter: #b3bbc6;
   --cd-hover: rgba(16, 24, 40, .05);
@@ -63,7 +65,8 @@ html.theme-dark .chat-code-block {
   --cd-edge: #5a626e;
   --cd-hair: rgba(255, 255, 255, .12);
   --cd-text: #ccd2da;
-  --cd-lang: #e6ebf2;
+  /* 暗色下同色系提亮：深灰头部（#383e48）上要够亮才看得清 */
+  --cd-lang: #6cb6ff;
   --cd-muted: #8b94a3;
   --cd-gutter: #6a7688;
   --cd-hover: rgba(255, 255, 255, .06);
@@ -113,8 +116,10 @@ html.theme-dark .chat-code-block {
   transition: color var(--transition), background var(--transition), transform .1s ease;
 }
 
+/* 操作控件（折叠 / 复制）hover 保持中性深色：--cd-lang 现在是「文件引用」的蓝，
+   控件跟着变蓝会让「蓝 = 可跳转」的语义糊掉 */
 .chat-code-toggle:hover {
-  color: var(--cd-lang);
+  color: var(--cd-text);
   background: var(--cd-hover);
 }
 
@@ -140,6 +145,38 @@ html.theme-dark .chat-code-block {
   white-space: nowrap;
 }
 
+/* 围栏 info 声明的来源文件：头部语言标签旁的可点标签，点击跳到文件对应行。
+   整块可点会和「选中代码复制」冲突，所以点击目标只放在这里。 */
+.chat-code-source {
+  border: none;
+  background: transparent;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--cd-mono);
+  font-size: 11px;
+  /* 与语言名同色，层级靠字号 / 字重区分（语言名 11.5px 600，来源 11px 400） */
+  color: var(--cd-lang);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 46ch;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  transition: color var(--transition), background var(--transition), text-decoration-color var(--transition);
+}
+
+.chat-code-source:hover {
+  background: var(--cd-hover);
+  text-decoration-style: solid;
+}
+
+.chat-code-source:focus-visible {
+  outline: 2px solid var(--cd-select);
+  outline-offset: 1px;
+}
+
 .chat-code-copy {
   display: flex;
   align-items: center;
@@ -157,7 +194,7 @@ html.theme-dark .chat-code-block {
 
 .chat-code-copy:hover {
   background: var(--cd-hover);
-  color: var(--cd-lang);
+  color: var(--cd-text);
 }
 
 .chat-code-copy:active {
@@ -219,6 +256,12 @@ html.theme-dark .chat-code-block {
   display: flex;
   overflow: hidden;
   background: var(--cd-panel);
+}
+
+/* 围栏声明了来源文件：整块可点，跳转见 CodeBlock 的 handleBodyClick。
+   光标用 pointer 提示「这块能跳」，文字仍可正常拖选复制（选择期间不触发跳转）。 */
+.chat-code-body.is-file-link {
+  cursor: pointer;
 }
 
 .chat-code-body.with-lines {
@@ -309,7 +352,7 @@ html.theme-dark .chat-code-block {
 }
 
 .chat-code-window .agent-window-row:hover .agent-window-num {
-  color: var(--cd-lang);
+  color: var(--cd-text);
 }
 
 /* ── highlight.js 配色主题（--tk-* 随面板深浅整组切换，见文件开头）── */

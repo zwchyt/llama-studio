@@ -21,6 +21,7 @@
 // 原注释随本次搬移一并归档于此，避免信息丢失。
 
 import React, { useEffect } from 'react'
+import { PREVIEW_LIMITS } from './useAgentPreviewTabs'
 import type { useAgentPreviewTabs } from './useAgentPreviewTabs'
 import type { useAgentScroll } from './useAgentScroll'
 
@@ -31,7 +32,7 @@ export function useAgentViewEffects({
   scroll: ReturnType<typeof useAgentScroll>
   chatInputAreaRef: React.RefObject<HTMLDivElement | null>
 }) {
-  const { openTabs, activeTabPath, previewJumpRef, setPreviewHighlightLine } = preview
+  const { openTabs, activeTabPath, previewJumpRef, setPreviewHighlight, loadMorePreview } = preview
   const { chatScrollRef } = scroll
 
   // ── 历史说明（原文件遗留注释，保留备查）──
@@ -48,22 +49,47 @@ export function useAgentViewEffects({
   // 依赖收窄为 activeTabPath + 目标 tab 本身（test.md 9.11）：openTabs 整数组作依赖时，
   // 任何一个标签的内容更新都会重跑本 effect；find 取到的 tab 对象在别的标签变化时引用不变，
   // 只有目标标签自己加载/换内容才会触发重跑。
+  //
+  // 这里只负责「把目标行告诉预览」：滚动与高亮由 MonacoEditor 完成
+  // （revealLinesInCenterIfOutsideViewport + 整行装饰；带 end 时装饰跨整段）。
+  // 旧实现在这里用 getElementById('agent-preview-line-N') 找行元素，但预览早已换成
+  // Monaco 渲染、那个 id 不存在了——`if (!el) return` 每次都在这里提前返回，
+  // 于是跳行永远停在文件开头、连高亮都没设上。
   const jumpTab = openTabs.find(t => t.path === activeTabPath)
   useEffect(() => {
     if (!activeTabPath) return
-    const line = previewJumpRef.current.get(activeTabPath)
-    if (line == null) return
+    const jump = previewJumpRef.current.get(activeTabPath)
+    if (!jump) return
     const tab = jumpTab
     if (!tab || tab.loading || tab.content == null) return
+
+    // 目标行在未加载区间（预览默认只读前 128KB，大文件的行数远不止于此）：
+    // 先把文件整份加载，加载完 tab 变化会重跑本 effect 再跳。
+    // 不这么做的话，Monaco 拿不到那一行 —— 旧实现在这里直接崩（getLineMaxColumn 越界抛异常，
+    // effect 异常掀掉整棵树，全屏白）。Monaco 侧现已夹取行号兜底，但那样只能跳到末尾，
+    // 所以仍然优先把内容取全。
+    const loadedLines = tab.content.split('\n').length
+    if (jump.start > loadedLines && tab.truncated) {
+      const loadedBytes = tab.loadedBytes ?? 0
+      // 已到单次加载上限 / 正在加载中就不再请求，避免死循环（超 4MB 的文件只能跳到末尾）
+      if (!tab.loadingMore && loadedBytes < PREVIEW_LIMITS.HARD) {
+        void loadMorePreview(activeTabPath, true)
+        return
+      }
+    }
+
     previewJumpRef.current.delete(activeTabPath)
+    // 等一帧让 Monaco 完成挂载/换内容，再把目标行交出去。
+    // 先清空、隔一帧再设：连续两次跳到同一处时值相同，不这样拆开 React 会合并成一次
+    // 无变化的更新，Monaco 的 reveal effect 就不会重跑。
     requestAnimationFrame(() => {
-      const el = document.getElementById(`agent-preview-line-${line}`)
-      if (!el) return
-      el.scrollIntoView({ block: 'center' })
-      setPreviewHighlightLine(line)
-      setTimeout(() => setPreviewHighlightLine(null), 1600)
+      setPreviewHighlight(null)
+      requestAnimationFrame(() => {
+        setPreviewHighlight({ start: jump.start, end: jump.end })
+        setTimeout(() => setPreviewHighlight(null), 1600)
+      })
     })
-  }, [activeTabPath, jumpTab])
+  }, [activeTabPath, jumpTab, loadMorePreview])
 
   // 测量输入框区域高度，写入 CSS 变量，使浮动按钮精确浮在输入框上方
   useEffect(() => {

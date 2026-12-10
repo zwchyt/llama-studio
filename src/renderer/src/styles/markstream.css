@@ -25,6 +25,37 @@
   margin-bottom: 0;
 }
 
+/* 正文里的工作区文件引用（行内代码 / 链接）：沿用行内代码的底样式，只加一条轻下划线
+   和 hover 提示。点击目标由 markdown/fileRefs 校验后才挂上这个类，所以普通行内代码
+   不会出现指针与下划线。 */
+.markstream-react .chat-code-file-link {
+  /* 与代码块头部的语言名 / 来源标签同一档浅蓝（code-block.css 的 --cd-lang）：
+     正文里的行内代码引用和代码块里的文件来源是同一类东西，颜色统一。 */
+  color: #2f7fd4;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  transition: color var(--transition), text-decoration-color var(--transition), background var(--transition);
+}
+
+.markstream-react .chat-code-file-link:hover {
+  text-decoration-style: solid;
+  text-decoration-color: currentColor;
+}
+
+.markstream-react .chat-code-file-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+/* 暗色主题：同色系提亮（与 code-block.css 的 --cd-lang 暗色值对齐） */
+html.theme-dark .markstream-react .chat-code-file-link {
+  color: #6cb6ff;
+}
+
 /* 数学公式的兜底样式（MsMathBlock / MsMathInline 在 KaTeX 渲染不出内容时用）。
    按等宽字体原样显示 LaTeX 源码，让它看起来像一次刻意的降级而不是排版事故。
    正常情况（含语法错误，KaTeX 会自己渲染成红字）不会走到这里。 */

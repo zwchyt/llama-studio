@@ -9,7 +9,7 @@ import { PLAIN_CHAT_TOOL_NAMES as CHAT_TOOL_NAMES } from '../../../shared/types'
 import { appendSessionEvent, writeTrajectoryHeader, appendLlmRequest, summarizeLlmRequest, appendUserEntry, appendLlmSystemMessages } from './trajectory'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { ThinkingLevel, TokenUsageEntry, RemoteEndpoint } from '../../../shared/types'
-import { PI_TOOL_GUIDANCE, PI_CHART_ROUTING, PLAIN_CHAT_SYSTEM_PROMPT } from '../../../shared/agentGuidance'
+import { PI_TOOL_GUIDANCE, PI_CHART_ROUTING, PI_FILE_REF_GUIDANCE, PLAIN_CHAT_SYSTEM_PROMPT } from '../../../shared/agentGuidance'
 
 /** llama-studio 会话历史消息（pi 模式注入用，与 shared/types 的 AgentMessage 结构对应） */
 export interface PiHistoryMessage {
@@ -43,7 +43,7 @@ export interface PiAgentSessionOptions {
   vision?: boolean
   /** 纯聊天模式：不注册任何工具，也不注入任何编码 agent 的提示词，只保留对话本身。
       缺省 = 原来的 agent 模式。要关的提示词有三处，缺一处模型就会以为自己能调工具：
-        ① appendSystemPrompt —— 本文件注入的工具 / 图表指引（约 4.5k tokens）
+        ① appendSystemPrompt —— 本文件注入的工具 / 图表 / 文件引用指引（约 4.6k tokens）
         ② systemPrompt —— pi 自带的默认提示词，里面写着「你是 pi 里的编码助手」和
            「你还可能有其它自定义工具」；必须整段替换，光清 ① 清不掉它
         ③ contextFiles —— AGENTS.md 等逐级发现的项目规则，普通对话用不上
@@ -227,7 +227,7 @@ export class PiAgentManager {
     //     用户在界面上编辑保存后毫无效果。
     const codingGuidance = plainChat
       ? []
-      : [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING]
+      : [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING, ...PI_FILE_REF_GUIDANCE]
     const userPromptSections = buildUserPromptSections(opts)
     const bridge = await createPiAgentBridge({
       getPort: () => opts.port,

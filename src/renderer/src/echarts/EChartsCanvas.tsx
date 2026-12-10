@@ -62,16 +62,19 @@ const EChartsCanvas = forwardRef<EChartsCanvasHandle, Props>(function EChartsCan
       return
     }
     chartRef.current = chart
-    // 同一帧内的多次尺寸变化只 resize 一次，避免拖拽窗口时反复重绘。
-    let frame = 0
+    // 尺寸变化后重绘要合并，而且不能按帧合并：面板开合 / 拖拽改宽时聊天区宽度是
+    // 逐帧变化的，而 chart.resize() 会重新布局整张图（几十毫秒级）——按帧触发就是
+    // 每帧一次全量重排，主线程被占满，开合动画被拖成「走一段停一下」。
+    // 这里改成「停下来之后再画」：连续变化只在最后一次之后 120ms 跑一次。
+    let timer = 0
     const ro = new ResizeObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => chart.resize())
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => chart.resize(), 120)
     })
     ro.observe(el)
     return () => {
       ro.disconnect()
-      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
       chart.dispose()
       chartRef.current = null
     }

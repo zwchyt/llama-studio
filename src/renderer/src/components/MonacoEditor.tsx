@@ -53,7 +53,10 @@ interface MonacoEditorProps {
   value: string
   language?: string
   readOnly?: boolean
-  highlightLine?: number | null
+  /** 要高亮的行区间：只有 start = 单行，带 end = 整段（end 省略时等同 start） */
+  highlightRange?: { start: number; end?: number } | null
+  /** 自动换行：长行折到下一行，而不是横向滚动（开关在预览区右上角） */
+  wordWrap?: boolean
   onSelectionAction?: (text: string, startLine: number, endLine: number) => void
   onChange?: (value: string) => void
   onSave?: (value: string) => void
@@ -61,7 +64,7 @@ interface MonacoEditorProps {
   preserveScrollKey?: string
 }
 
-export default function MonacoEditor({ value, language, readOnly, highlightLine, onSelectionAction, onChange, onSave, preserveScrollKey }: MonacoEditorProps) {
+export default function MonacoEditor({ value, language, readOnly, highlightRange, wordWrap, onSelectionAction, onChange, onSave, preserveScrollKey }: MonacoEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const decorationsRef = useRef<string[]>([])
@@ -70,10 +73,13 @@ export default function MonacoEditor({ value, language, readOnly, highlightLine,
   const saveRef = useRef(onSave)
   const readOnlyRef = useRef(readOnly)
   const onChangeRef = useRef(onChange)
+  // 创建实例只跑一次（依赖 []），首帧的换行状态必须从 ref 取，否则会先按 off 渲染再跳成 on
+  const wordWrapRef = useRef(wordWrap)
   selectionActionRef.current = onSelectionAction
   saveRef.current = onSave
   readOnlyRef.current = readOnly
   onChangeRef.current = onChange
+  wordWrapRef.current = wordWrap
 
   // 跟随应用主题：dark → vs-dark（黑布），light → vs（白布）。
   // 主题切换在 monitor 变化时立即执行（在 View Transitions 快照捕获之前完成），
@@ -95,7 +101,7 @@ export default function MonacoEditor({ value, language, readOnly, highlightLine,
       scrollBeyondLastLine: false,
       automaticLayout: true,
       renderLineHighlight: 'line',
-      wordWrap: 'off',
+      wordWrap: wordWrapRef.current === false ? 'off' : 'on',
       tabSize: 2,
       padding: { top: 6 },
       contextmenu: true,
@@ -169,22 +175,38 @@ export default function MonacoEditor({ value, language, readOnly, highlightLine,
     editor.updateOptions({ readOnly: readOnly ?? false })
   }, [readOnly])
 
+  // 换行开关：切换时只改 option，不重建实例（重建会丢滚动位置与撤销栈）
+  useEffect(() => {
+    const editor = editorRef.current
+    if (!editor) return
+    editor.updateOptions({ wordWrap: wordWrap === false ? 'off' : 'on' })
+  }, [wordWrap])
+
   useEffect(() => {
     const editor = editorRef.current
     if (!editor) return
     const model = editor.getModel()
     if (!model) return
-    if (!highlightLine) {
+    if (!highlightRange) {
       if (decorationsRef.current.length) decorationsRef.current = editor.deltaDecorations(decorationsRef.current, [])
       return
     }
+    // 行号必须夹在模型的实际行数内：预览默认只加载文件前 128KB（PREVIEW_LIMITS.INIT），
+    // 大文件的目标行很可能落在未加载区间。此时 getLineMaxColumn / Range 会抛
+    // "Illegal value for lineNumber"，而 effect 里抛出的异常会掀掉整棵组件树——表现为全屏白屏。
+    const lineCount = model.getLineCount()
+    const clamp = (n: number) => Math.min(Math.max(1, Math.floor(n)), lineCount)
+    const start = clamp(highlightRange.start)
+    // 只有 start（单行引用）时 end 等同 start；范围引用两端都夹取，end 小于 start 时按单行处理
+    const end = Math.max(start, clamp(highlightRange.end ?? start))
     const cls = readOnly ? 'monaco-hl-line' : 'monaco-hl-line-edit'
+    // isWholeLine 覆盖 Range 跨越的所有行 → 一次装饰就是整段高亮
     decorationsRef.current = editor.deltaDecorations(decorationsRef.current, [{
-      range: new monaco.Range(highlightLine, 1, highlightLine, model.getLineMaxColumn(highlightLine)),
+      range: new monaco.Range(start, 1, end, model.getLineMaxColumn(end)),
       options: { isWholeLine: true, className: cls },
     }])
-    editor.revealLineInCenterIfOutsideViewport(highlightLine)
-  }, [highlightLine, readOnly])
+    editor.revealLinesInCenterIfOutsideViewport(start, end)
+  }, [highlightRange, readOnly])
 
   // 鼠标滑动（拖选）松手后引用选中代码（左键；右键有独立上下文菜单入口）。
   // 事件冒泡自 monaco 内部，selectionActionRef 保证读取最新回调。

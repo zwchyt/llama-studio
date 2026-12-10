@@ -46,7 +46,25 @@ export const PI_CHART_ROUTING: string[] = [
   '- ⚠️ 绝不输出图表库的组件代码（Recharts / Chart.js / ECharts 的 JSX 或 JS）——那段代码不会被执行，用户只会看到一段文本。',
 ]
 
-export const AGENT_SYSTEM_GUIDANCE = [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING]
+// ===== 文件引用规范（正文里的路径会被渲染成可点击的跳转入口）=====
+// 渲染层识别这些写法（见 renderer/src/markdown/fileRefs.ts）：点击打开右侧预览，带行号就
+// 定位并高亮。没有这条规范，模型只会用自然语言说「agent-code.css 第 9124 行」，用户还得
+// 自己翻文件——所以格式必须显式要求。
+// 只认三类：反引号里的路径、markdown 链接、围栏 info 的来源段。正文裸路径**不识别**
+// （避免把普通单词变成链接），所以提示词里要强调「用反引号包住」。
+export const PI_FILE_REF_GUIDANCE: string[] = [
+  '## 文件引用（正文里的路径可点击跳转）',
+  '- 提到工作区文件时，用反引号包住**相对工作区根**的路径：`src/renderer/foo.ts`。',
+  '- 要定位就带行号：`src/renderer/foo.ts:42`；行范围写 `src/renderer/foo.ts:42-60`',
+  '  （`#L42` / `#L42-L60` 同样识别）。点击打开右侧预览并高亮对应行（范围只高亮起始行）。',
+  '- 输出某个文件的一段代码时，在围栏开头（三个反引号之后）写「语言 + 空格 + 路径:行号」，',
+  '  例如 `ts src/renderer/foo.ts:42`。用户点代码块或头部的来源标签即可跳过去。',
+  '- 路径必须相对工作区根，不写盘符或绝对路径；不写不存在的路径——只有真实存在的引用',
+  '  才会变成可点击，写错就退化成普通文本。',
+  '- 只在确实指向具体文件时写，不要给普通名词硬套路径来「制造」链接。',
+]
+
+export const AGENT_SYSTEM_GUIDANCE = [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING, ...PI_FILE_REF_GUIDANCE]
 
 // 纯聊天模式的系统提示词：整段**替换** pi 的默认提示词（不是追加）。
 // 必须替换——pi 的默认提示词是给编码 agent 写的，里面有两句会直接误导模型：

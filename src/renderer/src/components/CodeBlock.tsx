@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import hljs from 'highlight.js/lib/common'
 import { Check, Copy, ChevronDown } from 'lucide-react'
 import { WindowedText } from './agent-code/WindowedText'
@@ -29,6 +29,8 @@ interface CodeBlockProps {
   value: string
   showLineNumbers?: boolean
   isStreaming?: boolean
+  /** 围栏 info 声明的来源文件（```ts src/foo.ts:42）：头部多一个可点的来源标签。 */
+  source?: { label: string; onOpen: () => void }
 }
 
 // 超过该行数即切换为行窗口（仅完成态）。取值理由：阈值以下逐行行号列 + 代码列的成本可接受，
@@ -40,7 +42,7 @@ export const CODE_WINDOW_LINES = 300
  *  （见本文件头部注释记录的代价）。120ms ≈ 8 次/秒，对「代码逐行变色」已足够连续。 */
 const CODE_STREAM_HIGHLIGHT_MS = 120
 
-export default function CodeBlock({ language, value, showLineNumbers, isStreaming }: CodeBlockProps) {
+export default function CodeBlock({ language, value, showLineNumbers, isStreaming, source }: CodeBlockProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -150,6 +152,27 @@ export default function CodeBlock({ language, value, showLineNumbers, isStreamin
 
   const langLabel = language || 'text'
 
+  // 有来源文件时整块可点：点代码区任意处 → 打开该文件并跳到行。
+  // 头部那个蓝色来源标签是同一动作的明确入口，留着是为了让人知道「这块能跳」。
+  //
+  // 为什么延迟 200ms 才跳：单击和「双击选词的第一次 click」在浏览器里无法区分——双击的
+  // 第一次 click 发生时选区还是空的。延迟到选词动作完成后再看一眼选区，就能把双击/拖选
+  // 摘出去，只有真正的单击会跳。
+  const clickTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (clickTimerRef.current != null) window.clearTimeout(clickTimerRef.current)
+  }, [])
+  const handleBodyClick = () => {
+    if (!source) return
+    if (clickTimerRef.current != null) window.clearTimeout(clickTimerRef.current)
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null
+      const sel = window.getSelection()
+      if (sel && !sel.isCollapsed && sel.toString().length > 0) return
+      source.onOpen()
+    }, 200)
+  }
+
   return (
     <div ref={rootRef} className={`chat-code-block ${collapsed ? 'collapsed' : ''}`}>
       {tipNode}
@@ -164,6 +187,16 @@ export default function CodeBlock({ language, value, showLineNumbers, isStreamin
             <ChevronDown size={13} className={`agent-tool-chev ${collapsed ? '' : 'open'}`} />
           </button>
           <span className="chat-code-lang">{langLabel}</span>
+          {source && (
+            <button
+              className="chat-code-source"
+              onClick={source.onOpen}
+              title={`打开 ${source.label}`}
+              aria-label={`打开 ${source.label}`}
+            >
+              {source.label}
+            </button>
+          )}
           {(showLineNumbers || windowedAny) && (
             <span className="chat-code-line-count">
               {lineCount} 行{windowed ? ' · 窗口渲染，已省略语法高亮' : streamingWindowed ? ' · 流式窗口渲染' : ''}
@@ -175,7 +208,11 @@ export default function CodeBlock({ language, value, showLineNumbers, isStreamin
           {copied ? '已复制' : '复制'}
         </button>
       </div>
-      <div className={`chat-code-body ${showLineNumbers && !windowedAny ? 'with-lines' : ''} ${collapsed ? 'hidden' : ''}`}>
+      <div
+        className={`chat-code-body ${showLineNumbers && !windowedAny ? 'with-lines' : ''} ${collapsed ? 'hidden' : ''} ${source ? 'is-file-link' : ''}`}
+        onClick={source ? handleBodyClick : undefined}
+        title={source ? `打开 ${source.label}` : undefined}
+      >
         {windowedAny ? (
           <WindowedText
             text={value}

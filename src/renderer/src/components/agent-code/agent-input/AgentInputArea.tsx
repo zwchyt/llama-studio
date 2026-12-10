@@ -42,6 +42,7 @@ import { endpointOfCard, type ModelPickerGroup } from '../../../utils/endpoint'
 import { hasVisionProjector } from '../../../utils/modelCapabilities'
 import { useBubbleTip } from '../../useBubbleTip'
 import { usePopoverDismiss } from '../../../utils/usePopoverDismiss'
+import { useChatTipClamp, type ChatTipAnchor } from '../hooks/useChatTipClamp'
 import { rovingKeyNav } from '../utils/rovingKeyNav'
 import { useThemeStore } from '../../../store/themeStore'
 import type { useAgentGit } from '../hooks/useAgentGit'
@@ -385,12 +386,15 @@ export function AgentInputArea({
   const [attPreview, setAttPreview] = useState<PreviewableAttachment | null>(null)
   // 正在编辑的内联胶囊 id（弹窗里改正文，不动输入框；见 PackedTextEditor）
   const [editingChipId, setEditingChipId] = useState<string | null>(null)
-  // 悬停预览：胶囊是编辑器里的 DOM 节点，内容（Markdown / 图片）只有这里拿得到
-  const [chipTip, setChipTip] = useState<{ id: string; kind: ChipKind; rect: DOMRect } | null>(null)
+  // 悬停预览：胶囊是编辑器里的 DOM 节点，内容（Markdown / 图片）只有这里拿得到。
+  // host 是会话区（.agent-code-chat）矩形：预览卡 portal 到 body，定位要钳在它边框内。
+  const [chipTip, setChipTip] = useState<(ChatTipAnchor & { id: string; kind: ChipKind }) | null>(null)
   // 预览卡关闭延迟：离开胶囊不立即关，给鼠标留出移进卡里滚动阅读的时间；
   // 卡的 onMouseEnter 会取消这次关闭，onMouseLeave 立即关（悬停桥，见 .chat-inline-chip-tip）。
   const chipTipCloseRef = useRef<number | null>(null)
   const chipTipCardRef = useRef<HTMLDivElement>(null)
+  // 预览卡定位：整体钳在会话区（.agent-code-chat）边框内，不伸出右缘盖住右侧面板
+  const chipTipStyle = useChatTipClamp(chipTip, chipTipCardRef)
   // 统一关闭入口（稳定引用，供互斥桥 claimChipTip 登记使用）
   const closeChipTip = useCallback(() => setChipTip(null), [])
   const editingChip = editingChipId ? chips.find(c => c.id === editingChipId) ?? null : null
@@ -443,13 +447,37 @@ export function AgentInputArea({
   // 会自动落到第一组，不会出现右栏空白。
   const [activeModelGroup, setActiveModelGroup] = useState<string | null>(null)
   const modelPickerWasOpen = useRef(false)
+  // 弹窗水平居中于会话区：默认 CSS 是 right:0（右缘贴锚点右缘），窄会话区下
+  // 440px 面板向左展开会被 .agent-code-chat 的 overflow:hidden 裁掉左栏。
+  // 打开时按「弹窗中心 = 会话区中心」重写 right：以锚点右缘为基准，
+  // 需要把弹窗右缘移到 chatCX + W/2，故 right = anchorRight - (chatCX + W/2)。
+  // 正数右移、负数左移；会话区有 680px 下限，居中后左右都留得下。
+  const centerModelPicker = useCallback(() => {
+    const picker = modelPickerRef.current
+    const anchor = modelBtnRef.current?.parentElement
+    const chat = modelBtnRef.current?.closest('.agent-code-chat')
+    if (!picker || !anchor || !chat) return
+    const pickerRect = picker.getBoundingClientRect()
+    const anchorRect = anchor.getBoundingClientRect()
+    const chatRect = chat.getBoundingClientRect()
+    const chatCenterX = chatRect.left + chatRect.width / 2
+    const right = anchorRect.right - (chatCenterX + pickerRect.width / 2)
+    picker.style.right = `${right}px`
+  }, [modelPickerRef, modelBtnRef])
   useEffect(() => {
     if (modelPickerOpen && !modelPickerWasOpen.current) {
       const runningGroup = modelGroups.find(g => g.rows.some(r => r.card?.template.id === runningCard?.template.id))
       setActiveModelGroup(runningGroup?.title ?? modelGroups[0]?.title ?? null)
+      centerModelPicker()
     }
     modelPickerWasOpen.current = modelPickerOpen
-  }, [modelPickerOpen, modelGroups, runningCard])
+  }, [modelPickerOpen, modelGroups, runningCard, centerModelPicker])
+  // 打开期间窗口缩放会改变会话区宽度，重算居中；关闭后移除监听
+  useEffect(() => {
+    if (!modelPickerOpen) return
+    window.addEventListener('resize', centerModelPicker)
+    return () => window.removeEventListener('resize', centerModelPicker)
+  }, [modelPickerOpen, centerModelPicker])
   const shownModelGroup = modelGroups.find(g => g.title === activeModelGroup) ?? modelGroups[0]
   // 左栏来源图标：右键弹出的小菜单（更换 / 移除）；固定定位坐标来自右键点。
   // 面板关闭时一并收起，避免菜单浮在已关闭的下拉外面。
@@ -725,7 +753,9 @@ export function AgentInputArea({
                     if (id && kind && rect) {
                       // 进入新胶囊：取消未决关闭，立即切换内容，并关掉另一套（消息气泡）还挂着的卡
                       if (chipTipCloseRef.current) { clearTimeout(chipTipCloseRef.current); chipTipCloseRef.current = null }
-                      setChipTip({ id, kind, rect })
+                      // 会话区矩形一并缓存：预览卡 portal 到 body，渲染时拿不到宿主边界
+                      const hostEl = chatInputAreaRef.current?.closest('.agent-code-chat') ?? null
+                      setChipTip({ id, kind, rect, host: hostEl ? hostEl.getBoundingClientRect() : null })
                       claimChipTip(closeChipTip)
                     } else {
                       // 离开胶囊：只有内容可滚动（卡能交互）才延迟关，给鼠标移进卡的时间；
@@ -1074,7 +1104,7 @@ export function AgentInputArea({
         <div
           ref={chipTipCardRef}
           className={`chat-inline-chip-tip${chipTip.kind === 'image' ? ' chat-inline-chip-tip--img' : ' chat-msg-markdown'}`}
-          style={{ left: Math.max(8, Math.min(chipTip.rect.left, window.innerWidth - 380)), top: chipTip.rect.top - 8 }}
+          style={chipTipStyle}
           // 悬停桥的"卡"侧：鼠标进卡取消关闭（可以滚动阅读），离卡立即关
           onMouseEnter={() => {
             if (chipTipCloseRef.current) { clearTimeout(chipTipCloseRef.current); chipTipCloseRef.current = null }

@@ -10,8 +10,8 @@
 //    该 hook 的返回值，props 数量可降到个位数。先拆视图是为了让 useAgentPreviewTabs
 //    的接口边界有据可依，而不是凭空设计。
 
-import React, { Suspense, useDeferredValue, useRef, useState, useEffect, useCallback } from 'react'
-import { EllipsisVerticalIcon, ChevronRightIcon, EyeIcon, CodeIcon, FolderOpenIcon, PencilIcon, PlusIcon, SaveIcon, SendIcon, MessageSquarePlusIcon, Trash2Icon, XIcon, CopyIcon } from '@animateicons/react/lucide'
+import React, { Suspense, useDeferredValue, useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react'
+import { EllipsisVerticalIcon, ChevronRightIcon, EyeIcon, CodeIcon, FolderOpenIcon, PencilIcon, PlusIcon, SaveIcon, SendIcon, MessageSquarePlusIcon, Trash2Icon, XIcon, CopyIcon, WrapTextIcon } from '@animateicons/react/lucide'
 import AgentFileTree from '../../AgentFileTree'
 import AgentBrowser, { ANNOTATION_KIND_LABEL, type UiAnnotation } from '../../AgentBrowser'
 import AgentGitDiff from '../../AgentGitDiff'
@@ -112,7 +112,7 @@ export function AgentPreviewSlot({
     openTabs, setOpenTabs, activeTab, activeTabPath, setActiveTabPath,
     htmlViewMode, setHtmlViewMode, mdViewMode, setMdViewMode,
     htmlPreviewRef, tabMenu, setTabMenu, tabMenuRef,
-    previewHighlightLine, previewEditing, setPreviewEditing, previewDraft, setPreviewDraft,
+    previewHighlight, previewWordWrap, setPreviewWordWrap, previewEditing, setPreviewEditing, previewDraft, setPreviewDraft,
     isPreviewHtml, isPreviewMarkdown, htmlPreviewSrcDoc,
     openPreview, savePreviewFile, closeTab, closeOtherTabs, closeAllTabs, loadMorePreview,
   } = preview
@@ -140,6 +140,9 @@ export function AgentPreviewSlot({
   // treeOnly 只决定面板挂不挂 panel-resizable 类（那条规则改的是预览组的伸缩方式，
   // 见 agent-code.css）；两种情况面板宽度都由 --agent-right-width 定，左缘手柄通用。
   const treeOnly = openPanels.every(v => v === 'files')
+  // 纯「选择工作区」界面（没有任何已打开工作区）：此时右栏只有五张入口卡，
+  // 没有标签条 / 文件树需要保宽度，面板可以一直缩到窗口实际可用宽度。
+  const pickerOnly = rightPanelMode === 'menu' && openPanels.length === 0
   // 五个工作区全开时「+」已无可添加项，按钮和菜单都不渲染，避免点出空菜单
   const allPanelsOpen = openPanels.length > 0 && PANEL_ORDER.every(v => openPanels.includes(v))
 
@@ -154,17 +157,40 @@ export function AgentPreviewSlot({
   //    直接写 CSS 变量不走 setState——拖拽改宽每帧触发，重渲染这个重组件会拖卡顿。
   //    注意：收起态（含过渡途中）跳过测量，原因见 measure 内注释。
   const collapserRef = useRef<HTMLDivElement>(null)
+  // 工作区标签条：五个标签全开时，面板缩小的下限应由「标签排开所需宽度」决定，
+  // 而不是把标签裁掉。标签条是 overflow-x:auto，scrollWidth 即所有标签的完整内容宽；
+  // 测出来写成面板 min-width 变量，开几个标签下限就跟着变几个。
+  const panelTabsRef = useRef<HTMLDivElement>(null)
   // 拖宽期间不测量：测得的宽度每帧都变，写回面板根就等于每帧一次整树样式重算（拖拽时
   // 发虚的来源之一）。松手后由下面那个 effect 补测一次，收起位移仍等于终宽。
   const draggingRef = useRef(false)
   draggingRef.current = rightResizing
   const measureRef = useRef<(() => void) | null>(null)
+  // 下限计算函数的强制入口：动画结束后补算一次（RO 回调在动画期间是被挡住的）
+  const syncRef = useRef<(() => void) | null>(null)
+  // 开合动画期间不测量。ResizeObserver 在动画里是逐帧回调的，而 measure 会把当前宽度
+  // 写进 --agent-right-collapse-dur（时长按位移等比换算）——duration 每帧变一次，
+  // 动画速度就忽快忽慢，肉眼就是「展开到一半腾一下、然后再走完」。
+  // 动画结束后补测一次，拿到终宽供下次收起使用。
+  const animatingRef = useRef(false)
+  useEffect(() => {
+    animatingRef.current = true
+    const t = window.setTimeout(() => {
+      animatingRef.current = false
+      // 动画期间测量与下限计算都被跳过，这里补一次，拿到终值供下次开合与窗口下限使用
+      measureRef.current?.()
+      syncRef.current?.()
+    }, 1200)
+    return () => window.clearTimeout(t)
+  }, [treeOpen])
   useEffect(() => {
     const el = collapserRef.current
     if (!el) return
     const leftEl = document.querySelector('.agent-code-sidebar-collapser') as HTMLElement | null
     const measure = () => {
       if (draggingRef.current) return
+      // 开合动画途中：宽度本来就在变，此刻写进去的时长 / 位移都是中间值
+      if (animatingRef.current) return
       // 收起态（含收起过渡途中）不测量：panel-resizable 的 max-width: calc(100% - 16px)
       // 以槽宽为基准，槽随 margin 收缩时面板会被挤压变窄——把挤出来的小宽度写进变量，
       // margin 就收不干净（右侧残留空档）。collapsed 类在过渡开始即加上，跳过即可。
@@ -176,11 +202,16 @@ export function AgentPreviewSlot({
       // 就是肉眼可见的卡顿）。max-width 封顶延后后面板滑动途中宽度恒定，也就恒定不写。
       const write = (name: string, value: string) => {
         if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value)
+        // 同时写到槽上：收起/展开时槽的 flex-basis 也要用同一组变量做同步过渡
+        const slot = el.parentElement
+        if (slot && slot.style.getPropertyValue(name) !== value) slot.style.setProperty(name, value)
       }
       write('--agent-right-collapse-offset', `${w}px`)
       // 左栏位移 = collapser 宽度（width 已含 16px 外边距，见 agent-code.css），margin 滑出不改 offsetWidth
       const lw = leftEl && leftEl.offsetWidth > 0 ? leftEl.offsetWidth : 216
-      const dur = Math.min(0.6, Math.max(0.15, 0.25 * (w + 16) / lw))
+      // 时长下限 0.4s、上限 1.1s：面板开合是整块大面积移动，0.2s 级别会被感知成“闪出来”。
+      // 仍按位移等比换算（宽面板滑得更久，px/s 观感一致），只是整体放慢。
+      const dur = Math.min(1.1, Math.max(0.4, 0.45 * (w + 16) / lw))
       write('--agent-right-collapse-dur', `${dur.toFixed(3)}s`)
     }
     measureRef.current = measure
@@ -196,6 +227,148 @@ export function AgentPreviewSlot({
   useEffect(() => {
     if (!rightResizing) measureRef.current?.()
   }, [rightResizing])
+
+  // 面板最小宽度 = 工作区标签条完整排开的宽度 + 头部左右内边距。同时把
+  // 「侧栏 + 聊天区最小宽 + 面板所需宽」上抛给主进程作为窗口 minWidth——
+  // 只改 CSS 管不住窗口：窗口 minWidth 固定 900，展开多标签后内容需要 1200+，
+  // 窗口照样能缩到 900，超出部分被裁。两条下限必须同步，这就是「逻辑冲突」的根源。
+  // 用 useLayoutEffect 而不是 useEffect：展开动画从「collapsed 类被移除」那一帧就开始，
+  // 而 --agent-panel-min-w 必须在那之前就位。放在 useEffect（绘制后）会晚一帧——
+  // 动画已经跑起来了才把下限写进去，面板中途被撑宽，就是「展开到一半腾一下」。
+  useLayoutEffect(() => {
+    const el = collapserRef.current
+    const tabs = panelTabsRef.current
+    const sync = (force = false) => {
+      // 开合动画期间不做测量：下面全是 getComputedStyle / getBoundingClientRect 这类
+      // 强制同步布局的调用，而 ResizeObserver 在动画里逐帧回调 —— 每帧一次重排，
+      // 动画就被拖成「走一段、卡一下、再走完」。动画结束后由 animatingRef 的定时器
+      // 补调一次（force），把窗口下限更新到位。
+      if (!force && animatingRef.current) return
+      // 只区分「真的没有内容」（通用模式 / 没开任何工作区）：这两种情况清掉下限变量，
+      // 否则槽会一直占着标签总宽、面板滑出后右侧剩一块空白。
+      // 注意这里**不再**把 collapsed 当成「没内容」——收起态也要把下限算出来并留住：
+      // 展开动画从第一帧起就需要正确的 min-width，若等到展开后才算，面板会在动画途中
+      // 被突然撑宽（「第一次打开面板抖一下」就是这个）。
+      const noContent = !el || !tabs || plainChat || openPanels.length === 0
+      if (noContent) {
+        // 面板收起 / 无标签 / 通用模式：恢复窗口基础 minWidth，并清掉槽的下限变量
+        void window.api.windowSetMinWidth(900)
+        const host = el?.parentElement
+        if (host?.style.getPropertyValue('--agent-panel-min-w')) {
+          host.style.removeProperty('--agent-panel-min-w')
+        }
+        return
+      }
+      const collapsed = el.classList.contains('collapsed')
+      // 逐个累加标签自然宽度 + 列间距（不能用 scrollWidth：容器比内容宽时它 == clientWidth）。
+      let content = 0
+      for (const child of Array.from(tabs.children)) content += (child as HTMLElement).offsetWidth
+      const gap = parseFloat(getComputedStyle(tabs).columnGap || '0') || 0
+      content += gap * Math.max(0, tabs.children.length - 1)
+      if (content <= 0) return
+      // 变更面板头部（.agent-git-header）的「还有位置」极限：图标按钮已不收缩（实测即自然宽），
+      // 带省略号文字的按钮（作用域/统计）各按 36px 保底，spacer（flex-grow）按 0。
+      // 面板下限取「标签栏需求」与「头部需求」的较大者——两个都放得下才允许继续缩。
+      const header = document.querySelector('.agent-git-header') as HTMLElement | null
+      let headerNeed = 0
+      if (header && header.offsetWidth > 0) {
+        const cs = getComputedStyle(header)
+        const hGap = parseFloat(cs.columnGap || cs.gap) || 0
+        let natural = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+        const kids = [...header.children] as HTMLElement[]
+        kids.forEach((k, i) => {
+          const grow = parseFloat(getComputedStyle(k).flexGrow) || 0
+          const shrinkableText = !!k.querySelector('.agent-git-menu-text, .agent-git-summary')
+          const w = grow > 0 ? 0 : shrinkableText ? 36 : Math.max(k.getBoundingClientRect().width, k.scrollWidth)
+          natural += w
+          if (i < kids.length - 1) natural += hGap
+        })
+        headerNeed = Math.ceil(natural)
+      }
+      // 终端：cwd 输入框 minWidth + 其左外边距 + tabbar 预留区（右侧按钮组绝对定位，由 padding-right 覆盖）
+      let terminalNeed = 0
+      const tabbar = document.querySelector('.agent-terminal-tabbar') as HTMLElement | null
+      if (tabbar && tabbar.offsetWidth > 0) {
+        const wrap = tabbar.querySelector('.agent-terminal-auto-input') as HTMLElement | null
+        if (wrap) {
+          const wcs = getComputedStyle(wrap)
+          const bcs = getComputedStyle(tabbar)
+          const w = Math.ceil((parseFloat(wcs.minWidth) || 0) + (parseFloat(wcs.marginLeft) || 0) + (parseFloat(bcs.paddingRight) || 0))
+          terminalNeed = w > 0 ? w + 6 : 0
+        }
+      }
+      // 浏览器：工具栏中间行（导航按钮 + URL 栏除输入框外的部分；输入框可缩为 0）
+      let browserNeed = 0
+      const toolbar = document.querySelector('.agent-browser-toolbar') as HTMLElement | null
+      if (toolbar && toolbar.offsetWidth > 0) {
+        const tcs = getComputedStyle(toolbar)
+        const tGap = parseFloat(tcs.columnGap || tcs.gap) || 0
+        const kids = [...toolbar.children].filter(el => !el.classList.contains('agent-browser-toolbar-right')) as HTMLElement[]
+        let mid = 0
+        kids.forEach((k, i) => {
+          if (i > 0) mid += tGap
+          if (k.classList.contains('agent-browser-urlbar')) {
+            const ucs = getComputedStyle(k)
+            const uGap = parseFloat(ucs.columnGap || ucs.gap) || 0
+            let u = (parseFloat(ucs.paddingLeft) || 0) + (parseFloat(ucs.paddingRight) || 0) + (parseFloat(ucs.borderLeftWidth) || 0) + (parseFloat(ucs.borderRightWidth) || 0)
+            const nonInput = [...k.children].filter(c => !(c as HTMLElement).classList.contains('agent-browser-urlbar-input'))
+            nonInput.forEach((c, j) => {
+              if (j > 0) u += uGap
+              u += (c as HTMLElement).getBoundingClientRect().width
+            })
+            mid += u
+          } else {
+            mid += k.getBoundingClientRect().width
+          }
+        })
+        const w = Math.ceil((parseFloat(tcs.paddingLeft) || 0) + mid + (parseFloat(tcs.paddingRight) || 0))
+        browserNeed = w > 0 ? w + 4 : 0
+      }
+      // 文件树/预览视图：列表项与标签条均可省略或内部滚动，无硬性最小宽，标签栏下限兜底。
+      const need = Math.ceil(Math.max(content + 20, headerNeed, terminalNeed, browserNeed))
+      // 写在槽（面板父级）上：槽和面板都要用这个下限。
+      const host = el.parentElement ?? el
+      const value = `${need}px`
+      if (host.style.getPropertyValue('--agent-panel-min-w') !== value) {
+        host.style.setProperty('--agent-panel-min-w', value)
+      }
+      if (collapsed) {
+        // 面板已滑出：窗口下限回到基础值（不收窄的话窗口永远跨不过自动收起阈值），
+        // 但 --agent-panel-min-w 保留——展开动画的第一帧就要用它。
+        void window.api.windowSetMinWidth(900)
+        return
+      }
+      const hostEl = host.closest('.agent-code-host') as HTMLElement | null
+      const hostLeft = hostEl ? Math.max(0, Math.ceil(hostEl.getBoundingClientRect().left)) : 60
+      const sidebar = document.querySelector('.agent-code-sidebar-collapser') as HTMLElement | null
+      const sidebarW = sidebar && sidebar.offsetWidth > 0 ? sidebar.offsetWidth : 0
+      // 窗口 minWidth 只按会话区下限算，不再把右栏内容宽度算进去：
+      // 否则「变更」这类头部较宽的视图会把窗口下限抬到 1200+，窗口根本缩不到
+      // 自动收起阈值，表现就是“只有变更不会自动收起”。右栏宽度交给自动收起处理。
+      void window.api.windowSetMinWidth(hostLeft + sidebarW + 696 + 16 + 24)
+    }
+    // 首次同步必须 force：此刻如果正处于展开动画（animatingRef 已置位），
+    // --agent-panel-min-w 仍然要在绘制前算好，否则动画第一帧没有正确下限。
+    sync(true)
+    syncRef.current = () => sync(true)
+    const ro = new ResizeObserver(() => sync())
+    if (tabs) ro.observe(tabs)
+    // 同时观察外壳与侧栏：导航栏「窄窗自动收起」、会话侧栏拖拽都会改变占用宽度。
+    // 不跟着重算的话，窗口 minWidth 会卡在侧栏展开时算出的旧值——侧栏收起了
+    // 窗口却缩不下去，永远跨不过 matchMedia 阈值，自动收起功能就失效了。
+    const hostOuter = document.querySelector('.agent-code-host')
+    if (hostOuter) ro.observe(hostOuter)
+    const sidebarEl = document.querySelector('.agent-code-sidebar-collapser')
+    if (sidebarEl) ro.observe(sidebarEl)
+    return () => {
+      ro.disconnect()
+      syncRef.current = null
+      // 组件卸载（切换到其他视图）恢复窗口基础 minWidth
+      void window.api.windowSetMinWidth(900)
+    }
+    // treeOpen：面板收起/展开切换时强制重算（collapsed 类变化不在 effect 依赖里）
+    // rightPanelMode：切换视图时各视图头部显隐变化，重算取当前可见视图的下限
+  }, [plainChat, openPanels, treeOpen, rightPanelMode])
 
   // 工作区标签条的右键菜单（与文件标签的右键菜单同款：fixed 定位于光标处 + 点外/Esc 关闭）。
   // 只存视图级交互状态（屏幕坐标 + 被右键的标签），动作仍由上层 ui 域的三个回调承担。
@@ -331,12 +504,12 @@ export function AgentPreviewSlot({
       >
         <EllipsisVerticalIcon ref={previewHandleIconRef} size={16} className="nav-animate-icon agent-resize-handle-icon" />
       </div>
-      <div ref={collapserRef} className={`agent-code-right-collapser ${!treeOnly ? 'panel-resizable' : ''} ${treeOpen && !slotEmpty ? '' : 'collapsed'}`}>
+      <div ref={collapserRef} className={`agent-code-right-collapser ${!treeOnly ? 'panel-resizable' : ''} ${treeOpen && !slotEmpty ? '' : 'collapsed'}${pickerOnly ? ' picker-only' : ''}`}>
         {/* 面板顶部：已打开工作区的标签条（可并存、点标签切换、× 单独关闭）+「+」开选择界面。
             通用模式没有这套工作区，维持原样（只有内容区）。 */}
         {!plainChat && openPanels.length > 0 && (
           <div className="agent-code-panel-head">
-            <div className="agent-code-panel-tabs" role="tablist" aria-label="右侧面板工作区">
+            <div ref={panelTabsRef} className="agent-code-panel-tabs" role="tablist" aria-label="右侧面板工作区">
               {openPanels.map(v => {
                 const Icon = PANEL_ICON[v]
                 const active = rightPanelMode === v
@@ -443,7 +616,7 @@ export function AgentPreviewSlot({
             )}
           </div>
         )}
-        <div className={`agent-code-right-body${treeHidden ? ' tree-collapsed' : ''}`}>
+        <div className={`agent-code-right-body${treeHidden ? ' tree-collapsed' : ''}${rightPanelMode === 'menu' ? ' picker-host' : ''}`}>
           {rightPanelMode !== 'menu' && (
             <>
               <div className={`agent-code-tree${treeHidden ? ' hidden' : ''}`}>
@@ -539,6 +712,20 @@ export function AgentPreviewSlot({
                           {...tip(mdViewMode === 'preview' ? '查看源码' : '渲染预览')}
                         >
                           {mdViewMode === 'preview' ? <CodeIcon size={12} /> : <EyeIcon size={12} />}
+                        </button>
+                      )}
+                      {/* 自动换行开关：长行折到下一行，而不是横向滚动去拖下方的滚动条。
+                          只对文本类预览有意义（图片 / PDF / DOCX 没有行结构）；Markdown 渲染态
+                          由外层 is-wrap 类控制代码块折行。选择记在 localStorage，重开仍是上次的值。 */}
+                      {activeTab && !activeTab.isImage && !activeTab.isBinaryDoc && !isSentinelTabPath(activeTabPath) && (
+                        <button
+                          className={`btn btn-xs ac-icon-btn agent-code-preview-wrap${previewWordWrap ? ' active' : ''}`}
+                          onClick={() => setPreviewWordWrap(!previewWordWrap)}
+                          aria-pressed={previewWordWrap}
+                          aria-label={previewWordWrap ? '关闭自动换行' : '开启自动换行'}
+                          {...tip(previewWordWrap ? '关闭自动换行' : '开启自动换行')}
+                        >
+                          <WrapTextIcon size={12} />
                         </button>
                       )}
                       {/* HTML 预览的 UI 注释：点击预览元素添加注释（发送给 Agent 自动定位修改） */}
@@ -701,7 +888,7 @@ export function AgentPreviewSlot({
                                 </>
                               )
                                 : isPreviewMarkdown && mdViewMode === 'preview' ? (
-                                  <div className="agent-code-preview-md chat-msg-markdown">
+                                  <div className={`agent-code-preview-md chat-msg-markdown${previewWordWrap ? ' is-wrap' : ''}`}>
                                     <AgentMarkdown content={deferredMdContent} />
                                   </div>
                                 ) : (
@@ -711,7 +898,8 @@ export function AgentPreviewSlot({
                                         value={previewEditing && previewDraft !== null ? previewDraft : activeTab?.content ?? ''}
                                         language={extToMonacoLang(activeTabPath || '')}
                                         readOnly={!previewEditing}
-                                        highlightLine={previewEditing ? null : previewHighlightLine}
+                                        wordWrap={previewWordWrap}
+                                        highlightRange={previewEditing ? null : previewHighlight}
                                         onChange={v => { if (previewEditing) setPreviewDraft(v) }}
                                         onSave={v => savePreviewFile(v)}
                                         onSelectionAction={previewEditing ? undefined : (text, startLine, endLine) => addCodeSnippet(startLine, endLine, text)}

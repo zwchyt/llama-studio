@@ -58,6 +58,7 @@ import katex from 'katex'
 import '../styles/markstream.css'
 import { useThemeStore } from '../store/themeStore'
 import CodeBlock from '../components/CodeBlock'
+import { useFileRefTarget, openFileRef, isTextSelected } from './fileRefs'
 import { InfographicCard } from '../infographic/InfographicCard'
 import { D2Card } from '../d2/D2Card'
 // 直接进具体模块而不是 '../mermaid' barrel：barrel 会顺带拉进 parseContentToBlocks（及其 ChartCard 依赖）
@@ -91,12 +92,61 @@ function pickCode(node?: MsCodeBlockNode | MsInlineCodeNode): string {
 // ── 代码块 ─────────────────────────────────────────────────
 // 不做 <pre> 包裹：markstream 的 code_block 节点直接渲染成组件，天然没有
 // react-markdown 那种「<pre> 里塞 <div>」的非法嵌套问题。
+
+/**
+ * 切分围栏 info：解析器把 `token.info` 整串塞进了 node.language（未按空格切分），
+ * 所以 ```ts src/foo.ts:42 到这里是 language = "ts src/foo.ts:42"。
+ * 不切分的话语言标签会显示成整串、hljs.getLanguage 也匹配不上（顺带丢掉高亮）。
+ */
+function splitFenceInfo(info: string): { lang: string; source: string } {
+  const s = (info || '').trim()
+  if (!s) return { lang: '', source: '' }
+  const sp = s.search(/\s/)
+  if (sp < 0) return { lang: s, source: '' }
+  return { lang: s.slice(0, sp), source: s.slice(sp + 1).trim() }
+}
+
 function MsCodeBlock({ node, stream }: MsNodeProps<MsCodeBlockNode>) {
-  return <CodeBlock language={node?.language ?? ''} value={pickCode(node)} isStreaming={!!stream} />
+  const { lang, source } = splitFenceInfo(node?.language ?? '')
+  // 围栏 info 里的来源段确实是工作区文件时，头部多一个可点的来源标签（整块可点会和
+  // 选中代码冲突，所以点击目标放在头部）。无工作区 / 不像路径 / 不存在 → 保持原样。
+  const target = useFileRefTarget(source)
+  return (
+    <CodeBlock
+      language={lang}
+      value={pickCode(node)}
+      isStreaming={!!stream}
+      source={target?.exists ? { label: source, onOpen: () => { void openFileRef(target.abs, target.line, target.endLine) } } : undefined}
+    />
+  )
 }
 
 function MsInlineCode({ node }: MsNodeProps<MsInlineCodeNode>) {
   return <code className="chat-code-in-line">{pickCode(node)}</code>
+}
+
+/** 工作台正文的行内代码：内容确实是工作区文件时变成可点引用。 */
+function MsFileInlineCode({ node }: MsNodeProps<MsInlineCodeNode>) {
+  const text = pickCode(node)
+  const target = useFileRefTarget(text)
+  if (!target?.exists) return <code className="chat-code-in-line">{text}</code>
+  return (
+    <code
+      className="chat-code-in-line chat-code-file-link"
+      role="link"
+      tabIndex={0}
+      title={`打开 ${text}`}
+      onClick={() => { if (!isTextSelected()) void openFileRef(target.abs, target.line, target.endLine) }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          void openFileRef(target.abs, target.line, target.endLine)
+        }
+      }}
+    >
+      {text}
+    </code>
+  )
 }
 
 // ── 链接 ───────────────────────────────────────────────────
@@ -104,12 +154,17 @@ function MsInlineCode({ node }: MsNodeProps<MsInlineCodeNode>) {
 // 子节点交给渲染器递归（README 里的 [![badge](img)](url) 必须这样才渲染得出徽章）。
 const SAFE_URL_RE = /^(https?:|mailto:)/i
 
-function MsLink({ node, ctx, renderNode, indexKey }: MsNodeProps<MsLinkNode>) {
+/** 链接的可见内容：有子节点时递归渲染（README 里的 [![badge](img)](url) 靠它才出徽章）。 */
+function linkLabel(node: MsLinkNode | undefined, ctx: unknown, renderNode: MsNodeProps<MsLinkNode>['renderNode'], indexKey?: number | string): React.ReactNode {
   const href = typeof node?.href === 'string' ? node.href : ''
   const hasChildren = Array.isArray(node?.children) && node.children.length > 0
-  const label = hasChildren && renderNode && ctx
+  return hasChildren && renderNode && ctx
     ? node!.children!.map((child, i) => renderNode(child, `${String(indexKey)}-a-${i}`, ctx))
     : (node?.text ?? href)
+}
+
+function MsLink({ node, ctx, renderNode, indexKey }: MsNodeProps<MsLinkNode>) {
+  const href = typeof node?.href === 'string' ? node.href : ''
   return (
     <a
       href={href}
@@ -120,7 +175,32 @@ function MsLink({ node, ctx, renderNode, indexKey }: MsNodeProps<MsLinkNode>) {
         if (SAFE_URL_RE.test(href)) window.api.openExternal(href)
       }}
     >
-      {label}
+      {linkLabel(node, ctx, renderNode, indexKey)}
+    </a>
+  )
+}
+
+/**
+ * 工作台正文的链接：[foo.ts](src/foo.ts) 指向工作区内真实存在的文件时，点开右侧预览
+ * 并跳到行号，而不是走外开（相对路径本来也外开不了，旧实现点了等于没反应）。
+ * 其余链接（http/mailto/锚点）原样交给 MsLink。
+ */
+function MsFileLink(props: MsNodeProps<MsLinkNode>) {
+  const { node, ctx, renderNode, indexKey } = props
+  const href = typeof node?.href === 'string' ? node.href : ''
+  const target = useFileRefTarget(href)
+  if (!target?.exists) return <MsLink {...props} />
+  return (
+    <a
+      href={href}
+      className="chat-code-file-link"
+      title={`打开 ${href}`}
+      onClick={(e) => {
+        e.preventDefault()
+        if (!isTextSelected()) void openFileRef(target.abs, target.line, target.endLine)
+      }}
+    >
+      {linkLabel(node, ctx, renderNode, indexKey)}
     </a>
   )
 }
@@ -395,10 +475,12 @@ setCustomComponents('ls-chat-preview', {
   math_inline: MsMathInline,
 })
 
+// 工作台：正文里的工作区文件引用可点（行内代码 / 链接 / 围栏来源）。
+// 纯聊天与 HF README 仍用普通版本——没有工作区概念，也就没有可跳转的目标。
 setCustomComponents('ls-agent', {
   code_block: MsCodeBlock,
-  inline_code: MsInlineCode,
-  link: MsLink,
+  inline_code: MsFileInlineCode,
+  link: MsFileLink,
   mermaid: MsMermaidCard,
   infographic: MsInfographic,
   d2: MsD2,
