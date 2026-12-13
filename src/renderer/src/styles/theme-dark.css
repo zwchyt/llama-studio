@@ -115,8 +115,13 @@ html.theme-dark {
   --border: #41454e;
   --border-strong: #4b505b;
   --text: #ced2d9;
-  --text-secondary: #9298a2;
-  --text-muted: #71767f;
+  /* 深色比浅色需要更多余量，不能照搬同一套数字：
+     ① 悬停面 --surface-hover #33363d 比卡面亮一档，同一档文字在它上面会掉 0.6 左右；
+     ② 深底上的浅色笔画有光晕（halation），同样比值下小字比浅色主题更难认。
+     所以深色档位整体抬高：主文 9.1:1 / 次级 6.8:1 / 弱化 5.3:1（对 --surface #2a2d33）。
+     弱化档原为 #71767f（3.02:1），在悬停面上只剩 2.6:1，等于看不见。 */
+  --text-secondary: #b0b6c0;
+  --text-muted: #9aa0aa;
   --accent: #c6cad2;
   --accent-fg: #24262b;
   /* 链接色与浅色主题统一用同一个浅蓝。#83a9df 对深底 #202227 约 6.8:1，

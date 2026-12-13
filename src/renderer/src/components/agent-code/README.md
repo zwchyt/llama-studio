@@ -19,7 +19,7 @@
 | `agent-diff/` | Diff：`computeSplitDiff` / `getEditDiffStat` / `ToolEditDiff`（行数超 `DIFF_WINDOW_ROWS` 走行窗口） |
 | `agent-task/` | 待办视觉：`RollDigit` / `TaskCheckIcon` / `TaskPieIcon` |
 | `agent-session/` | 会话视图：`AgentSessionSidebar`（工作区切换 通用/编码 + 聊天列表 / 项目会话树） |
-| `agent-preview/` | 预览视图：`AgentPreviewSlot`（文件树 / 浏览器 / 终端 / 变更 / 预览） |
+| `agent-preview/` | 预览视图：`AgentPreviewSlot`（文件树 / 浏览器 / 终端 / 变更 / 预览 / 上下文）与 `AgentContextMonitor`（F6 终端监视器风格面板） |
 | `agent-input/` | 输入视图：`AgentInputArea`（输入框 / 附件 / 补全浮层 / 状态栏） |
 
 ## 纯函数与类型
@@ -45,6 +45,7 @@
 | `hooks/useAgentUiState` | 界面状态域：面板 / 弹层 / 模型选择器 / 任务卡 / 审批 |
 | `hooks/useAgentPanels` | 三块可拖拽面板（预览区 / 侧边栏 / 右侧面板）宽度与手柄图标句柄 |
 | `hooks/useAgentPreviewTabs` | 预览标签页、内容读取、视图模式、编辑态、HTML UI 注释、`openFileAtLine` |
+| `hooks/useAgentContextStats` | 上下文统计单一数据源（上下文浮层与 F6 面板共用）：metrics / 构成估算 / 工具占用 / 增长 / 压缩记录 |
 | `hooks/useAgentScroll` | 滚动跟随 + 目录 rail |
 | `hooks/useAgentHistoryWindow` | 历史消息渐进挂载：默认挂载最近 100 条，逐次向前追加 100 条并补偿滚动位置（数据不裁剪；目录与搜索已改走数据层，不再受挂载范围限制） |
 | `hooks/useAgentMessageHeights` | 消息高度测量与缓存：ResizeObserver 实测每条已挂载消息高度，按 `msg.id` 缓存 + 内容指纹失效；流式中那条标记 volatile 不入缓存 |

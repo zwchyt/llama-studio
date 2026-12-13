@@ -495,7 +495,7 @@
   align-items: center;
   gap: 6px;
   flex: 1;
-  color: #a0a0a0;
+  color: var(--text-muted);
   padding: 3px 0;
 }
 
@@ -515,7 +515,7 @@
   background: none;
   border: none;
   cursor: pointer;
-  color: #a0a0a0;
+  color: var(--text-muted);
   transition: all var(--transition);
 }
 

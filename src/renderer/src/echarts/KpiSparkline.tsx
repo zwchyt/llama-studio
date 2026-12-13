@@ -131,7 +131,22 @@ export default function KpiSparkline({ values, color, height = 34 }: Props) {
   useEffect(() => {
     const el = elRef.current
     if (!el) return
-    const chart = echarts.init(el, isDark ? 'dark' : undefined, { renderer: 'canvas' })
+    // 与 EChartsCanvas 同款：0 尺寸时先给临时可见尺寸再 init，避免
+    // "Can't get DOM width or height" 警告刷屏（主题切换 / 隐藏页重建都会命中）。
+    // init 后立刻清掉，ResizeObserver 会用真实尺寸 resize 修正。
+    const zeroW = el.clientWidth === 0
+    const zeroH = el.clientHeight === 0
+    if (zeroW || zeroH) {
+      el.style.width = el.clientWidth ? '' : '300px'
+      el.style.height = el.clientHeight ? '' : '60px'
+    }
+    let chart: echarts.EChartsType
+    try {
+      chart = echarts.init(el, isDark ? 'dark' : undefined, { renderer: 'canvas' })
+    } finally {
+      if (zeroW) el.style.width = ''
+      if (zeroH) el.style.height = ''
+    }
     chartRef.current = chart
     // 主题切换只换实例，缓冲和轴区间保留（同一份数据），清签名强制重画一次。
     // 前提是 prevLenRef 仍与上游长度同步，所以下次 push 不会重复追加。

@@ -33,8 +33,12 @@
   --border: #d8d8d8;
   --border-strong: #d0d0d0;
   --text: #0a0a0a;
-  --text-secondary: #6b6b6b;
-  --text-muted: #a0a0a0;
+  /* 文字三档：主文 18.5:1 / 次级 6.4:1 / 弱化 4.6:1（对 --surface #f7f7f8）。
+     弱化档此前是 #a0a0a0，只有 2.44:1——低于 WCAG AA 的 4.5:1，连大字号的 3:1 都过不了，
+     小字（项目里有 182 处 ≤10px）基本糊在背景上。提到 #707070 后达标，
+     次级档同步压到 #5a5a5a，三档之间才拉得开差距、层次不会塌成两档。 */
+  --text-secondary: #5a5a5a;
+  --text-muted: #707070;
   --accent: #0a0a0a;
   --accent-fg: #ffffff;
   /* 正文 / 思考链里的链接色。此前链接直接吃 --accent（#0a0a0a，与 --text 同值），跟正文完全同色，
@@ -45,6 +49,15 @@
   --success: #16a34a;
   --danger: #dc2626;
   --warning: #d97706;
+  /* 提示面（错误 / 成功）统一口径：低浓度染色 + 同色描边。
+     此前各处用 rgba(220, 38, 38, …) 硬编码，深色主题下会偏暗、且改主题色时跟着失联；
+     改成 color-mix 令牌后随 --danger / --success 一起走。
+     半透明叠色（混 transparent），落在任何底色上都成立；浮层需要实心底时另行
+     color-mix(… var(--surface-solid))，见 .app-toast--error。 */
+  --danger-surface: color-mix(in srgb, var(--danger) 8%, transparent);
+  --danger-line: color-mix(in srgb, var(--danger) 22%, transparent);
+  --success-surface: color-mix(in srgb, var(--success) 8%, transparent);
+  --success-line: color-mix(in srgb, var(--success) 22%, transparent);
   /* 暖橙强调：时长标签、进行中圆点、终端 $ 前缀共用同一色（原为 5 处散落的 #d97c00） */
   --warm-accent: #d97c00;
   /* 暖橙的深一档：思考块「N 次工具调用」徽标文字 */
@@ -1484,7 +1497,7 @@ textarea {
   height: 16px;
   border: none;
   background: rgba(255, 255, 255, .2);
-  color: #a0a0a0;
+  color: var(--text-muted);
   border-radius: 3px;
   cursor: pointer;
   padding: 0;
@@ -2331,4 +2344,107 @@ input[type="reset"]:not(:disabled) {
 
 .agent-tool-chev.open {
   transform: rotate(90deg) translateY(var(--agent-tool-chev-y, 0));
+}
+
+/* ══════════════════════════════════════════════════════════════
+   全局通知（Toast）：窗口上边框下方居中，从上边滑入 / 就地收高收回。
+   进场只动 transform + opacity（不触发重排）；退场额外收 height / padding / margin，
+   让同列后面的通知跟着一起平滑上移，多条同时退场也不会互相重叠或瞬跳。
+   收完高度已是 0，store 再删 DOM，此时不会产生任何可见跳动。
+   ══════════════════════════════════════════════════════════════ */
+.app-toast-host {
+  position: fixed;
+  /* top 必须为 0：html/body 有 overflow:hidden，若留 8px 且 toast 向上滑出视口会被裁掉。
+     top:0 让 toast 起点贴住视口上缘，进场只在本窗范围内，不被裁剪。 */
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  /* 通知必须压在遮罩与弹窗之上：错误提示被弹窗盖住就等于没提示。
+     用 --z-modal 派生而不是写死 99999，既守住"全项目最高层"的语义，
+     又不把魔法数字撒回来。--z-toast（72）是页面内浮层用的，低于弹窗，这里不能复用。 */
+  z-index: calc(var(--z-modal) + 100);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* 条间距放在每条自己的 margin-bottom 上（见 .app-toast），不用 gap：
+     退场要把这段间距跟着高度一起收掉，gap 收不了，会留下空洞再瞬间合上。
+     top 留白走 padding：toast 起点收到视口上方，不被 overflow:hidden 裁。 */
+  padding-top: 8px;
+  pointer-events: none;
+}
+
+/* 形态：浮在上边框下方的独立小卡（四角同圆角），不是从上边挂下来的横幅。
+   底色走主题面 --surface-solid（浮层必须实心，见 app-background.css），
+   类型色只做低浓度染色 + 描边 + 图标，不整块铺满鲜红。 */
+.app-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-md);
+  max-width: min(420px, 90vw);
+  /* 条间距（见 .app-toast-host 注释）：退场时由组件把这段收到 0 */
+  margin-bottom: 8px;
+  /* 收高时裁掉内容，不让图标/文字溢出到下面一条上 */
+  overflow: hidden;
+  /* 进场起点：收起到上边框之上（自身高度 + host 的 8px 留白 + 一点阴影余量），
+     完全藏在视口外，滑入时不会有半截先露头 */
+  transform: translateY(calc(-100% - 12px));
+  opacity: 0;
+  /* 退场不是切回上面那条 transform（那会向上飞过上面一条），而是 height/padding/margin 一起收到 0：
+     同列后面的通知跟着平滑上移，收完再删 DOM 就不会有跳动 */
+  transition:
+    transform .32s cubic-bezier(.22, 1, .36, 1),
+    opacity .32s ease,
+    height .32s cubic-bezier(.22, 1, .36, 1),
+    padding-top .32s cubic-bezier(.22, 1, .36, 1),
+    padding-bottom .32s cubic-bezier(.22, 1, .36, 1),
+    margin-bottom .32s cubic-bezier(.22, 1, .36, 1);
+  will-change: transform, opacity;
+}
+
+.app-toast.show {
+  /* 进场终点 + 退场起点：滑到边框下方、完全可见 */
+  transform: translateY(0);
+  opacity: 1;
+}
+
+/* ── 类型着色：低浓度染色底 + 同色细描边 + 图标上色 ──
+   文字一律留在 --text 上，保证可读；红色只出现在「底色 8% + 描边 28% + 图标」三处，
+   与 :root 的 --danger-surface / --danger-line 同一口径（见 global.css 顶部令牌注释），
+   不会在浅色主题里糊成一块刺眼的鲜红。 */
+.app-toast--error {
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface-solid));
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border-strong));
+}
+
+.app-toast--error>svg {
+  color: var(--danger);
+}
+
+.app-toast--success {
+  background: color-mix(in srgb, var(--success) 8%, var(--surface-solid));
+  border-color: color-mix(in srgb, var(--success) 28%, var(--border-strong));
+}
+
+.app-toast--success>svg {
+  color: var(--success);
+}
+
+.app-toast--info>svg {
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-toast {
+    transition: opacity .16s linear;
+    transform: none;
+  }
 }

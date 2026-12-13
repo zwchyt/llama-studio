@@ -18,13 +18,14 @@ export default function ConfirmModal({ open, title, message, confirmLabel = '确
   useEffect(() => {
     if (!open) return
     function handleKey(e: KeyboardEvent) {
+      // 只接管 Esc。Enter 交给聚焦按钮的原生 click——此前这里也拦 Enter，
+      // 而默认焦点在「取消」上，一次回车会同时触发取消与确认（删除场景下很危险）。
       if (e.key === 'Escape') onCancel()
-      if (e.key === 'Enter') onConfirm()
     }
     window.addEventListener('keydown', handleKey)
     cancelRef.current?.focus()
     return () => window.removeEventListener('keydown', handleKey)
-  }, [open, onCancel, onConfirm])
+  }, [open, onCancel])
 
   if (!open) return null
 

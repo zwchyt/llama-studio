@@ -423,7 +423,7 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
   })),
   systemMetrics: null,
   setSystemMetrics: (partial) => set((s) => ({
-    systemMetrics: { ...(s.systemMetrics ?? { gpuTemperature: null, gpuUtilization: null, vramUsedMb: null, vramTotalMb: null, gpuName: '', gpuPowerDraw: null, gpuPowerLimit: null, cpuUsage: null, ramUsedMb: null, ramTotalMb: null }), ...partial, lastUpdated: Date.now() } as SystemMetrics
+    systemMetrics: { ...(s.systemMetrics ?? { gpuTemperature: null, gpuUtilization: null, vramUsedMb: null, vramTotalMb: null, gpuName: '', gpuPowerDraw: null, gpuPowerLimit: null, gpuFanPct: null, gpuClockCoreMhz: null, gpuClockMemMhz: null, gpuMemBusPct: null, gpuMemTempC: null, pcieGen: null, pcieWidth: null, cpuUsage: null, cpuSpeedMhz: null, ramUsedMb: null, ramTotalMb: null }), ...partial, lastUpdated: Date.now() } as SystemMetrics
   })),
   modelLogos: {},
   modelCapabilities: {},
@@ -541,6 +541,15 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
   }),
   updateModelMetric: (id, partial) => set((s) => {
     const existing = s.modelMetrics[id]
+    // decodeTokS 统一归一化成数组。主进程有两条通道给这个字段：250ms 快通道和
+    // getMetrics() 批量拉取——两者都可能给「单值」，而所有读方都按 number[] 用
+    // （.filter / .slice）。不在这里收口，单值会原样落进 store，打开 F6 面板时
+    // 直接崩在 `((intermediate value) ?? []).filter is not a function`。
+    const tokS: number[] | undefined = Array.isArray(partial.decodeTokS)
+      ? partial.decodeTokS.filter((v): v is number => typeof v === 'number')
+      : typeof partial.decodeTokS === 'number' && Number.isFinite(partial.decodeTokS)
+        ? [partial.decodeTokS]
+        : undefined
     if (!existing) {
       return {
         modelMetrics: {
@@ -548,7 +557,7 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
             id,
             templateName: partial.templateName || id,
             pid: partial.pid,
-            decodeTokS: partial.decodeTokS ?? [],
+            decodeTokS: tokS ?? [],
             decodeTokSAvg: partial.decodeTokSAvg ?? null,
             decodeWave: partial.decodeWave ?? [],
             decodeTokensTotal: partial.decodeTokensTotal ?? [],
@@ -591,6 +600,8 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
         ...s.modelMetrics, [id]: {
           ...existing,
           ...partial,
+          // 覆盖掉 ...partial 里可能是单值的 decodeTokS（见上面 tokS 的说明）
+          decodeTokS: tokS ?? existing.decodeTokS,
           nPromptTokensCache: partial.nPromptTokensCache ?? existing.nPromptTokensCache,
           nPromptTokensProcessed: partial.nPromptTokensProcessed ?? existing.nPromptTokensProcessed,
           lastUpdated: Date.now(),

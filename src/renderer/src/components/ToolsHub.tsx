@@ -105,18 +105,6 @@ export default function ToolsHub({ backView }: { backView?: ViewKey } = {}) {
       {/* ══ 左：固定工具栏（分组标题纯静态，切换只挪一个 .active） ══ */}
       <aside className="toolhub-rail">
         <div className="toolhub-rail-head">
-          <button
-            type="button"
-            className="toolhub-back"
-            aria-label="返回主界面"
-            onClick={() => setView(exitTarget)}
-            onMouseEnter={(e) => showTip('返回主界面', e.currentTarget)}
-            onMouseLeave={hideTip}
-          >
-            {tipNode}
-            <ArrowLeftIcon size={14} />
-            <span>返回</span>
-          </button>
           <span className="toolhub-rail-title">设置</span>
           <span className="toolhub-rail-count">{GROUPED_VIEWS.size}</span>
         </div>
@@ -220,6 +208,23 @@ export default function ToolsHub({ backView }: { backView?: ViewKey } = {}) {
               ))}
             </>
           )}
+        </div>
+
+        {/* 返回主界面：放在左栏底部，与左侧栏底部「设置」入口同一区域，
+            点进设置后不用把鼠标移到顶部，减少一次大幅移动。 */}
+        <div className="toolhub-rail-foot">
+          <button
+            type="button"
+            className="toolhub-back"
+            aria-label="返回主界面"
+            onClick={() => setView(exitTarget)}
+            onMouseEnter={(e) => showTip('返回主界面', e.currentTarget)}
+            onMouseLeave={hideTip}
+          >
+            {tipNode}
+            <ArrowLeftIcon size={14} />
+            <span>返回主界面</span>
+          </button>
         </div>
       </aside>
 

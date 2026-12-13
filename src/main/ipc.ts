@@ -303,6 +303,14 @@ interface GpuInfo {
   powerDraw: number | null
   /** 功耗上限（W）——面板上功耗进度条的分母 */
   powerLimit: number | null
+  /* 设备面板细项：见 EXT_GPU_QUERY；老驱动不支持时全为 null */
+  fanPct: number | null
+  clockCoreMhz: number | null
+  clockMemMhz: number | null
+  memoryBusPct: number | null
+  memoryTempC: number | null
+  pcieGen: number | null
+  pcieWidth: number | null
 }
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 })
 function hasErrnoCode(err: unknown): err is NodeJS.ErrnoException {
@@ -1402,6 +1410,10 @@ let gpuPowerInFlight = false
 const GPU_POWER_TTL = 3000
 /** 本卡 power.draw 直读是否可用（null = 还没探到 / 探测已作废）。只有 false 才走采样通道。 */
 let gpuDirectPowerSupported: boolean | null = null
+/** 扩展字段（风扇 / 时钟 / 显存总线 / PCIe）是否被本机 nvidia-smi 拒绝过。
+ *  --query-gpu 遇到不认识的字段会整条查询失败、退出码非 0，那会连核心读数一起丢掉，
+ *  所以先试扩展查询、失败回落到核心查询，并记住结果不再重试。 */
+let gpuExtUnsupported = false
 let nvidiaSmiPath: string | undefined = undefined
 
 // ── CPU usage (system-wide, typeperf 性能计数器与任务管理器同源) ────
@@ -4805,6 +4817,25 @@ export function registerIpcHandlers(): void {
     finally { gpuPowerInFlight = false }
   }
 
+  // 核心 7 项：老驱动一定认识，扩展项被拒时靠它保底
+  const CORE_GPU_FIELDS = 'utilization.gpu,memory.used,memory.total,temperature.gpu,name,power.draw,power.limit'
+  // 扩展项：设备面板的风扇 / 时钟 / 显存总线 / 显存温度 / PCIe 链路
+  const EXT_GPU_FIELDS = `${CORE_GPU_FIELDS},fan.speed,clocks.current.sm,clocks.current.mem,utilization.memory,temperature.memory,pcie.link.gen.current,pcie.link.width.current`
+
+  /** 先试扩展查询，被拒（未知字段 → 退出码非 0）就退回核心查询，见 gpuExtUnsupported 注释 */
+  async function queryGpu(smiPath: string): Promise<string> {
+    const fmt = '--format=csv,noheader,nounits'
+    if (!gpuExtUnsupported) {
+      try {
+        return await runNvidiaSmi(smiPath, [`--query-gpu=${EXT_GPU_FIELDS}`, fmt])
+      } catch {
+        gpuExtUnsupported = true
+        console.warn('[gpu] 本机 nvidia-smi 不支持扩展字段，回落核心读数（风扇/时钟/PCIe 将不显示）')
+      }
+    }
+    return runNvidiaSmi(smiPath, [`--query-gpu=${CORE_GPU_FIELDS}`, fmt])
+  }
+
   async function refreshGpuData(optTtlMs = GPU_CACHE_TTL): Promise<void> {
     const now = Date.now()
     if (cachedGpuData && (now - lastGpuFetch) < optTtlMs) return
@@ -4814,31 +4845,36 @@ export function registerIpcHandlers(): void {
       return
     }
     try {
-      const result = (await runNvidiaSmi(smiPath, [
-        '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,name,power.draw,power.limit',
-        '--format=csv,noheader,nounits'
-      ])).trim()
-      // output: "32, 8192, 24576, 45, NVIDIA GeForce RTX 4090, 150.50, 350.00"
+      const result = (await queryGpu(smiPath)).trim()
+      // output: "32, 8192, 24576, 45, NVIDIA GeForce RTX 4090, 150.50, 350.00, 0, 210, 96, 3, 41, 4, 16"
       const parts = result.split(',').map(s => s.trim())
+      // 单个字段可能返回 "[N/A]"（笔记本风扇、空闲功耗等），统一折成 null，不污染读数
+      const numAt = (i: number): number | null => {
+        const raw = parts[i]
+        if (raw == null || raw === '' || /^\[?n\/a\]?$/i.test(raw)) return null
+        const v = parseFloat(raw)
+        return Number.isFinite(v) ? v : null
+      }
       if (parts.length >= 4) {
-        const util = parseInt(parts[0], 10)
-        const memUsed = parseInt(parts[1], 10)
-        const memTotal = parseInt(parts[2], 10)
-        const temp = parseInt(parts[3], 10)
         const name = parts[4] || ''
-        const power = parts[5] ? parseFloat(parts[5]) : NaN
-        const powerLimit = parts[6] ? parseFloat(parts[6]) : NaN
         // power.draw 能读就直接用（多数卡如此）；读不到（返回 [N/A]）则回落到采样通道的缓存值
-        const directPower = isNaN(power) ? null : power
+        const directPower = numAt(5)
         gpuDirectPowerSupported = directPower !== null
         cachedGpuData = {
           name: name || 'Unknown GPU',
-          temperatureGpu: isNaN(temp) ? null : temp,
-          utilizationGpu: isNaN(util) ? null : util,
-          memoryUsed: isNaN(memUsed) ? null : memUsed,
-          memoryTotal: isNaN(memTotal) ? null : memTotal,
+          temperatureGpu: numAt(3),
+          utilizationGpu: numAt(0),
+          memoryUsed: numAt(1),
+          memoryTotal: numAt(2),
           powerDraw: directPower ?? cachedGpuPower,
-          powerLimit: isNaN(powerLimit) ? null : powerLimit,
+          powerLimit: numAt(6),
+          fanPct: numAt(7),
+          clockCoreMhz: numAt(8),
+          clockMemMhz: numAt(9),
+          memoryBusPct: numAt(10),
+          memoryTempC: numAt(11),
+          pcieGen: numAt(12),
+          pcieWidth: numAt(13),
         }
         lastGpuFetch = now
         gpuLoggedFail = false
@@ -5113,7 +5149,16 @@ export function registerIpcHandlers(): void {
         gpuName: cachedGpuData?.name ?? '',
         gpuPowerDraw: cachedGpuData?.powerDraw ?? null,
         gpuPowerLimit: cachedGpuData?.powerLimit ?? null,
+        gpuFanPct: cachedGpuData?.fanPct ?? null,
+        gpuClockCoreMhz: cachedGpuData?.clockCoreMhz ?? null,
+        gpuClockMemMhz: cachedGpuData?.clockMemMhz ?? null,
+        gpuMemBusPct: cachedGpuData?.memoryBusPct ?? null,
+        gpuMemTempC: cachedGpuData?.memoryTempC ?? null,
+        pcieGen: cachedGpuData?.pcieGen ?? null,
+        pcieWidth: cachedGpuData?.pcieWidth ?? null,
         cpuUsage: sysCpu,
+        // 标称主频（os.cpus().speed）。不是实时频率，但足以撑住面板上那行「2638 MHz」
+        cpuSpeedMhz: cpus()[0]?.speed ?? null,
         ramUsedMb: Math.round((totalmem() - freemem()) / (1024 * 1024)),
         ramTotalMb: Math.round(totalmem() / (1024 * 1024)),
         lastUpdated: Date.now()

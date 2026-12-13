@@ -196,8 +196,10 @@ html:not(.theme-dark) .app.has-bg :is(.agent-code-chat-item,
   /* 对话输入区的各类弹层 */
   .chat-at-file-pop, .chat-slash-pop, .chat-workspace-menu, .chat-branch-menu,
   .chat-model-logo-menu, .chat-model-picker, .chat-think-level-menu, .chat-search-menu,
+  /* 输入框上下文用量浮层：与上面选择模型/搜索/思考程度弹窗一致，保持实心不透 */
+  .ctxp--compact,
   /* Agent Code 的菜单 / 浮层 / 气泡 / 悬浮按钮 */
-  .agent-code-tools-menu, .agent-code-proj-menu, .agent-task-card, .agent-file-picker,
+  .agent-code-tools-menu, .agent-code-proj-menu, .agent-file-picker,
   .agent-sel-popover, .agent-msg-search,
   .agent-chat-rail-preview,
   .agent-ref-chip-tip, .chat-input-fold-chip-tip,

@@ -12,6 +12,7 @@ import { notify } from '../store/notificationStore'
 import '../styles/models.css'
 import { safeCall } from '../utils/safeCall'
 import { useBubbleTip } from './useBubbleTip'
+import ConfirmModal from './ConfirmModal'
 function UrlDownloadModal({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState('')
   const [loading, setLoading] = useState(false)
@@ -184,14 +185,15 @@ function ModelFileRow({ model, isImage, isTts, isOcr, isSd, onDeleted }: { model
   const setView = useStore(s => s.setView)
   const setModelToolsTarget = useStore(s => s.setModelToolsTarget)
   const [editing, setEditing] = useState(false)
+  const [confirmDel, setConfirmDel] = useState(false)
   // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；return 里放一次 {tipNode}）
   const { tipHandlers: tip, tipNode } = useBubbleTip()
   const [newName, setNewName] = useState(model.name.replace(/\.[^.]+$/, ''))
   useEffect(() => {
     setNewName(model.name.replace(/\.[^.]+$/, ''))
   }, [model.name])
-  async function handleDelete() {
-    if (!confirm(`确定删除 "${model.name}"？此操作不可撤销。`)) return
+  // 删除确认走自绘 ConfirmModal（原先直接调原生 confirm，样式与项目脱节、也不吃主题）
+  async function doDelete() {
     const res = await safeCall(() => window.api.deleteModel(model.path), '删除模型失败')
     if (res === null) return
     if (res.success) onDeleted()
@@ -216,6 +218,16 @@ function ModelFileRow({ model, isImage, isTts, isOcr, isSd, onDeleted }: { model
   return (
     <div className="models-file-row">
       {tipNode}
+      {/* 确认框挂在本行内即可：.modal-overlay 是 position:fixed，视觉上仍是整屏遮罩 */}
+      <ConfirmModal
+        open={confirmDel}
+        danger
+        title="删除模型"
+        message={`确定删除 "${model.name}"？此操作不可撤销。`}
+        confirmLabel="删除"
+        onCancel={() => setConfirmDel(false)}
+        onConfirm={() => { setConfirmDel(false); doDelete() }}
+      />
       <div className="models-file-icon">
         {isSd ? <PaletteIcon size={16} /> : isImage ? <ImageIcon size={16} /> : isTts ? <AudioLines size={16} /> : isOcr ? <ScanText size={16} /> : <FileText size={16} />}
       </div>
@@ -248,7 +260,7 @@ function ModelFileRow({ model, isImage, isTts, isOcr, isSd, onDeleted }: { model
         <button className="btn btn-ghost btn-icon" onClick={handleInspect} aria-label="在模型工具中检查 GGUF 元数据" {...tip('在模型工具中检查 GGUF 元数据')}><FileSearch size={14} /></button>
         <button className="btn btn-ghost btn-icon" onClick={() => setEditing(true)}><Pencil size={14} /></button>
         <button className="btn btn-ghost btn-icon" onClick={handleOpenFolder}><FolderOpen size={14} /></button>
-        <button className="btn btn-ghost btn-icon text-danger" onClick={handleDelete} disabled={model.external}><Trash size={14} /></button>
+        <button className="btn btn-ghost btn-icon text-danger" onClick={() => setConfirmDel(true)} disabled={model.external}><Trash size={14} /></button>
       </div>
     </div>
   )

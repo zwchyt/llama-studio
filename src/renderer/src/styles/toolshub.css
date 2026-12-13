@@ -107,6 +107,20 @@
   padding: 8px;
 }
 
+/* 左栏底部固定区：返回主界面按钮，与左侧栏底部「设置」入口同高，
+   进入设置后鼠标不必上移。上边框把它和可滚动列表分开。 */
+.toolhub-rail-foot {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+}
+
+.toolhub-rail-foot .toolhub-back {
+  width: 100%;
+  justify-content: center;
+}
+
 /* 分组标题：纯静态文字，不是按钮、不参与任何状态 */
 .toolhub-rail-label {
   padding: 10px 8px 5px;

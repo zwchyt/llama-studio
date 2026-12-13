@@ -14,7 +14,7 @@
   --border-strong: #cbd5e1;
   --text: #0f172a;
   --text-secondary: #55637a;
-  --text-muted: #8a97a8;
+  --text-muted: #64707f;
   --accent: #0d9488;
   --me-accent-soft: #e6f7f5;
   --me-accent-ring: rgba(13, 148, 136, .15);
@@ -507,8 +507,8 @@ html.theme-dark .model-endpoints-view {
   --border-strong: #4b505b;
 
   --text: #ced2d9;
-  --text-secondary: #9298a2;
-  --text-muted: #71767f;
+  --text-secondary: #b0b6c0;
+  --text-muted: #9aa0aa;
 
   --accent: #2dd4bf;
   --me-accent-soft: rgba(45, 212, 191, .12);

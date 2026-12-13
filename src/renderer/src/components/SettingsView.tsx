@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useStore } from '../store/useStore'
 import { useSidebarStore } from '../store/sidebarStore'
 import { shallow } from 'zustand/shallow'
@@ -13,6 +13,15 @@ import { useBubbleTip } from './useBubbleTip'
 import '../styles/settings.css'
 
 const NOTIF_KEY = 'llama_studio_update_notify'
+
+/** 把背景目录的绝对路径压成相对展示：只留末尾「…/backgrounds」，
+ *  不暴露用户各自的盘符/主目录（每个用户路径都不同，显示绝对路径没意义）。 */
+function relBgDir(abs: string): string {
+  if (!abs) return 'backgrounds/'
+  const parts = abs.replace(/\\/g, '/').split('/').filter(Boolean)
+  const i = parts.lastIndexOf('backgrounds')
+  return i >= 0 ? parts.slice(i - 1).join('/') + '/' : parts.slice(-2).join('/') + '/'
+}
 
 function getNotifPref(): 'banner' | 'manual' {
   try {
@@ -66,6 +75,7 @@ export default function SettingsView() {
   )
   const [bgImages, setBgImages] = useState<string[]>([])
   const [bgDir, setBgDir] = useState('')
+  const bgDirDisplay = useMemo(() => relBgDir(bgDir), [bgDir])
   const [bgErr, setBgErr] = useState('')
   const refreshBgLibrary = () => {
     window.api.listBackgrounds().then(list => {
@@ -391,17 +401,13 @@ export default function SettingsView() {
         <div className="settings-section-title"><ImageIcon /> 界面背景</div>
         <div className="st-block">
           <p className="st-desc">
-            选一张图铺在整个界面背后：导航栏、对话区、各视图面板这几层改成半透明磨砂把图透出来，
-            气泡与代码块保持实心，免得字压在花上。点缩略图立即切换，选「无背景」回到纯色。
+            选一张图铺在界面背后，点缩略图即可切换；选「无背景」回到纯色。
           </p>
           <p className="st-note">
-            只在浅色主题下生效：切到深色主题会自动隐藏背景图、回到纯深色底（深色下图的亮部会穿过
-            半透明面板把浅字吃掉，加厚薄纱也压不住）。想用背景图请先把主题切成浅色。
+            背景图只在浅色主题下显示，深色主题会自动隐藏。
           </p>
           <p className="st-desc st-desc--sm">
-            图片库就是这个目录：<code>{bgDir || 'src/renderer/public/backgrounds'}</code>
-            。往里面丢图就会出现在下方列表；目录本身入库，图片被 .gitignore 排除，不会上传仓库。
-            鼠标移到缩略图左上角出现「×」，点一下即删掉这张图（进系统回收站，误删还能捞回）；在文件管理器里增删过，窗口重新获得焦点就会重读列表。
+            图片放在目录 <code>{bgDirDisplay}</code>，会自动出现在下方列表；缩略图左上角「×」可删除该图。
           </p>
           <div className="st-bg-grid">
             <div className="st-bg-card">
@@ -467,7 +473,7 @@ export default function SettingsView() {
         </div>
         <div className="st-block">
           <p className="st-desc st-desc--sm">
-            背景强度：{backgroundStrength}（面板透出程度。0 = 面板实心、几乎看不出有图；100 = 面板最透、图最明显。黑暗主题下同一数值会更压图——浅字要底下够暗才读得清。拖动立即生效）
+            背景强度：{backgroundStrength}（0 = 不透明，100 = 最透明）
           </p>
           <input
             type="range"

@@ -25,6 +25,7 @@ import { AlertCircle, Brain, Eye, Globe, Image as ImageIcon, Search, SearchX, Wr
 import { CheckIcon, ChevronDownIcon, CircleStopIcon, FileTextIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, MicIcon, PlayIcon, PlusIcon, RefreshCwIcon, SendIcon, ServerIcon, TrashIcon, XIcon, AudioLinesIcon } from '@animateicons/react/lucide'
 import { ThinkingOrb, type OrbState } from 'thinking-orbs'
 import AgentFilePicker from '../../AgentFilePicker'
+import AgentContextPanel from '../../AgentContextPanel'
 import AskUserQuestionInline from '../../AskUserQuestionInline'
 import { AgentPrefillBar, AgentTopBarCtx, AniIconButton } from '../agent-message'
 import { AttachmentTextPreview, type PreviewableAttachment } from '../agent-message/AttachmentTextPreview'
@@ -323,6 +324,7 @@ export type AgentInputAreaProps = {
   shell: {
     activeProject: ReturnType<typeof useAgentProjects>['activeProject']
     activeProjectId: ReturnType<typeof useAgentProjects>['activeProjectId']
+    activeSession: ReturnType<typeof useAgentProjects>['activeSession']
     activeSessionId: ReturnType<typeof useAgentProjects>['activeSessionId']
     attachBtnRef: React.RefObject<HTMLButtonElement | null>
     branchBtnRef: ReturnType<typeof useAgentGit>['branchBtnRef']
@@ -381,7 +383,7 @@ export function AgentInputArea({
   const { plainChat } = chatMode
   const { apiBaseUrl, curToolName, followUpQueueRef, handleSend, handleStop, loading, piReadyRef, prevQueueRef, queueInfo, setQueueInfo, runningCard, streamKind, streaming, thinkDone } = run
   const { allowBtnRef, approvalReq, autoApproveBtnRef, autoApproveRef, rejectBtnRef, resolveApproval } = approval
-  const { activeProject, activeProjectId, activeSessionId, attachBtnRef, branchBtnRef, branchMenuOpen, branchMenuRef, branches, cards, chatInputAreaRef, checkoutBranch, contextModalOpen, ctxInlineRef, currentBranch, projects, setActiveProjectId, setActiveSessionId, setBranchMenuOpen, setContextModalOpen, setWorkspaceMenuOpen, workspaceBtnRef, workspaceMenuOpen, workspaceMenuRef } = shell
+  const { activeProject, activeProjectId, activeSession, activeSessionId, attachBtnRef, branchBtnRef, branchMenuOpen, branchMenuRef, branches, cards, chatInputAreaRef, checkoutBranch, contextModalOpen, ctxInlineRef, currentBranch, projects, setActiveProjectId, setActiveSessionId, setBranchMenuOpen, setContextModalOpen, setWorkspaceMenuOpen, workspaceBtnRef, workspaceMenuOpen, workspaceMenuRef } = shell
   // 没有磁盘路径的附件（读取时拿不到真实文件）退化成浮层看抽取文本，与消息气泡里的文件卡片同一层
   const [attPreview, setAttPreview] = useState<PreviewableAttachment | null>(null)
   // 正在编辑的内联胶囊 id（弹窗里改正文，不动输入框；见 PackedTextEditor）
@@ -837,11 +839,24 @@ export function AgentInputArea({
             {/* 工作区目录与 git 分支已上移到输入框上方那一行（.chat-input-context），
                 它们描述的是「这段对话在哪个工作区里」，属于上下文而非操作按钮。
                 预填充波浪也一并搬到那一行的右端，工具行不再有可伸可缩的中间元素。 */}
-            <AgentTopBarCtx
-              active={contextModalOpen}
-              onToggle={() => setContextModalOpen(v => !v)}
-              btnRef={ctxInlineRef}
-            />
+            {/* 上下文弹出改为锚在按钮正上方的小面板（与「选择模型」同一套定位），
+                内容只有上下文构成估算；完整监视在右侧 F6 工作区。 */}
+            <div className="chat-ctx-anchor">
+              <AgentTopBarCtx
+                active={contextModalOpen}
+                onToggle={() => setContextModalOpen(v => !v)}
+                btnRef={ctxInlineRef}
+              />
+              {contextModalOpen && (
+                <AgentContextPanel
+                  templateId={runningCard?.template.id ?? null}
+                  startedAt={runningCard?.startedAt}
+                  session={activeSession}
+                  project={activeProject}
+                  onClose={() => setContextModalOpen(false)}
+                />
+              )}
+            </div>
             {/* 模型按钮 + 选择面板包进一个相对定位锚点：面板像思考等级/搜索菜单那样
                 直接弹在按钮正上方（CSS 负责 bottom:100% + 右缘对齐），不再靠 JS 算坐标。 */}
             <div className="chat-model-anchor">

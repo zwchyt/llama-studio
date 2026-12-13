@@ -584,8 +584,8 @@
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background: rgba(220, 38, 38, .08);
-  border: 1px solid rgba(220, 38, 38, .2);
+  background: var(--danger-surface);
+  border: 1px solid var(--danger-line);
   border-radius: var(--radius-sm);
   color: var(--danger);
   font-size: 13px;

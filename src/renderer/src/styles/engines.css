@@ -34,7 +34,7 @@
   /* 文字 */
   --text: #0f172a;
   --text-secondary: #55637a;
-  --text-muted: #8a97a8;
+  --text-muted: #64707f;
 
   /* 主色：青绿 */
   --accent: #0d9488;
@@ -821,8 +821,8 @@ html.theme-dark .engines-view {
   --border-strong: #4b505b;
 
   --text: #ced2d9;
-  --text-secondary: #9298a2;
-  --text-muted: #71767f;
+  --text-secondary: #b0b6c0;
+  --text-muted: #9aa0aa;
 
   /* 深色下主色提亮一档，保证在深底上的对比度 */
   --accent: #2dd4bf;

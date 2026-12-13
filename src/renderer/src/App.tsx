@@ -87,6 +87,10 @@ function isRegularMainView(v: ViewKey): boolean {
  */
 const DECODE_IDLE_FREEZE_FRAMES = 16
 const decodeIdleFrames = new Map<string, number>()
+/** decode 速率环形缓冲长度（250ms 一档 → 80 点）。
+ *  只记在解码的档，所以它是「80 个有效采样」而不是固定的 20 秒墙钟时间：
+ *  轮次之间、prefill 期间不产点，曲线原地停住而不是贴到底部。 */
+const DECODE_RING_LEN = 80
 
 export default function App() {
   const chatUrl = initChatUrl
@@ -699,11 +703,14 @@ function AppMain() {
       if (d.decodeTokS !== undefined) {
         const rawVal = d.decodeTokS
         if (Array.isArray(rawVal)) {
-          if (rawVal.length > 0) partial.decodeTokS = rawVal.slice(-30)
-        } else {
+          if (rawVal.length > 0) partial.decodeTokS = rawVal.slice(-DECODE_RING_LEN)
+        } else if (typeof rawVal === 'number' && isFinite(rawVal) && rawVal > 0) {
+          // 只记「真的在解码」的采样。0 表示这一档没产出 token（轮次之间、prefill、
+          // 等工具返回），写进环形缓冲会在曲线上留下一段贴底的直线 —— 模型明明在跑，
+          // 图却像归零了。跳过 0 之后序列不再被空闲帧冲淡，也自然把最后一轮波形留住。
           const existing = useStore.getState().modelMetrics[mid]
-          const hist = Array.isArray(existing?.decodeTokS) ? (existing!.decodeTokS as unknown[]) : []
-          partial.decodeTokS = [...hist, rawVal].slice(-30)
+          const hist: number[] = Array.isArray(existing?.decodeTokS) ? existing!.decodeTokS : []
+          partial.decodeTokS = [...hist, rawVal].slice(-DECODE_RING_LEN)
         }
       }
       // 瞬时速率写进波浪序列（250ms 差分）；0 表示空闲，交给下面的冻结逻辑处理

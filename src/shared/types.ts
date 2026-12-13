@@ -151,7 +151,7 @@ export interface ModelMetrics {
   id: string
   templateName: string
   pid?: number
-  decodeTokS: number[]          // ring-buffer [0..29] of decode tok/s snapshots
+  decodeTokS: number[]          // ring-buffer [0..79] of decode tok/s snapshots（250ms 一档，约 20s）
   decodeTokSAvg: number | null  // 进程平均 decode 速率 = tokens_predicted_total / tokens_predicted_seconds_total
   decodeWave: number[]          // 瞬时速率波浪（250ms counter 差分，过滤空闲 0），累积不裁剪，供 KPI 曲线用
   decodeTokensTotal: number[]   // 累计 decode token（进程级计数器，单调递增；进程重启归零）
@@ -182,7 +182,16 @@ export interface SystemMetrics {
   gpuName: string               // GPU name (e.g. NVIDIA RTX 4090)
   gpuPowerDraw: number | null   // GPU power draw (W)
   gpuPowerLimit: number | null  // GPU 功耗上限 (W)：功耗进度条的分母
+  /* ── 以下为「设备面板」用的细项：nvidia-smi 扩展查询，老驱动不支持时统一为 null ── */
+  gpuFanPct: number | null        // 风扇转速 (%)
+  gpuClockCoreMhz: number | null  // 核心时钟 (MHz)
+  gpuClockMemMhz: number | null   // 显存时钟 (MHz)
+  gpuMemBusPct: number | null     // 显存总线利用率 (%)：面板上的「内存通道」
+  gpuMemTempC: number | null      // 显存温度 (°C)：与核心温度分开读
+  pcieGen: number | null          // PCIe 代数（4 → PCIe4）
+  pcieWidth: number | null        // PCIe 链路宽度（16 → x16）
   cpuUsage: number | null       // 系统整体 CPU 利用率（%，os.cpus 增量）
+  cpuSpeedMhz: number | null    // CPU 主频 (MHz)：os.cpus().speed，标称值
   ramUsedMb: number | null      // 系统内存已用 (MB)
   ramTotalMb: number | null     // 系统内存总量 (MB)
   lastUpdated: number           // unix timestamp ms

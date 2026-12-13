@@ -36,7 +36,6 @@ import { useAgentVirtualMessages } from '../hooks/useAgentVirtualMessages'
 import { HistorySummaryBubble, TopbarBtn, UserMessageEntry, AgentMessageRow } from '../agent-message'
 import { fmtCompactTok } from '../utils/format'
 import { setFileLinkOpener, setFileLinkWorkspace } from '../../../markdown/fileRefs'
-import AgentContextPanel from '../../AgentContextPanel'
 import AgentMessageSearch from '../../AgentMessageSearch'
 import { AgentTrajectoryPanel } from '../../AgentTrajectoryPanel'
 import { AgentSessionSidebar, AGENT_SESSION_SLOT_ID } from '../agent-session/AgentSessionSidebar'
@@ -437,7 +436,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
     }
   }, [treeOpen, rightPanelMode, setRightPanelMode, setTreeOpen])
 
-  // ── 顶栏「»」展开按钮：点开不是下拉菜单，而是把右侧面板展开成一个五视图
+  // ── 顶栏「»」展开按钮：点开不是下拉菜单，而是把右侧面板展开成一个工作区
   // 选择界面（rightPanelMode='menu'，界面本体在 AgentPreviewSlot 里），点哪张
   // 卡片面板就切到哪个视图。菜单态下再点 » 或卡片 X（closeRightMenu）收起面板。 ──
   const openRightMenu = useCallback(() => {
@@ -449,7 +448,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   // » 按钮：面板已展开时再点=收起整块面板；面板收起时点开——
   //   · 有已打开的工作区（openPanels 在收起时原样保留）：恢复它们，并显示收起前
   //     正在显示的那个（mode 停在 menu 的遗留情况退到最后打开的那个）；
-  //   · 从未打开过任何工作区：才进入五视图选择界面（rightPanelMode='menu'）。
+  //   · 从未打开过任何工作区：才进入工作区选择界面（rightPanelMode='menu'）。
   // （要在已展开的状态下换工作区，用标签条上的「+」。）
   const toggleRightEntry = useCallback(() => {
     if (treeOpen) { closeRightMenu(); return }
@@ -504,7 +503,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
     if (src) openMemoryImage(a.name, src, 'preview')
   }, [openPreview, openMemoryImage])
 
-  // 五个工作区的快捷键 F1~F5：绑定表与卡片上的提示文案同源于 utils/panels 的 PANEL_BINDS。
+  // 六个工作区的快捷键 F1~F6：绑定表与卡片上的提示文案同源于 utils/panels 的 PANEL_BINDS。
   // 再按同一个键关闭它自己：走 closePanel（与标签条上的 × 同一条路径），还并开着别的
   // 工作区时切到剩下的那个，全关完才收起整块面板。
   useEffect(() => {
@@ -513,9 +512,10 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
       // 按住不放会连发，一次连发能把面板开关来回抖动十几次
       if (e.repeat) return
       const hit = binds.find(b => b.code === e.code)
-      // 通用模式没有文件树/变更/终端那套工作区，只留浏览器与预览（附件预览两档模式都要能用）
-      if (!hit || (plainChat && hit.tab !== 'browser' && hit.tab !== 'preview')) return
-      // 终端和代码编辑器自己处理键盘，不抢它们的按键（vim 等程序占用 F1~F5）
+      // 通用模式没有文件树/变更/终端那套工作区，只留浏览器、预览与上下文
+      //（附件预览两档模式都要能用；上下文面板是纯读数，两档模式都保留）
+      if (!hit || (plainChat && hit.tab !== 'browser' && hit.tab !== 'preview' && hit.tab !== 'context')) return
+      // 终端和代码编辑器自己处理键盘，不抢它们的按键（vim 等程序占用 F1~F6）
       const t = e.target as HTMLElement | null
       if (t?.closest('.xterm, .monaco-editor')) return
       e.preventDefault()
@@ -529,7 +529,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   /**
    * 右侧面板的展开/收起是 CSS 过渡动画（宽度逐帧变化）—— 和手动拖拽是同一类问题：
    * 动画期间聊天区宽度每帧在变，里面的图表（recharts / Mermaid / SVG）跟着每帧重排。
-   * 按 F1~F4 或点顶栏按钮走的就是这条路，不是拖拽，所以拖拽那套挂起逻辑覆盖不到。
+   * 按 F1~F6 或点顶栏按钮走的就是这条路，不是拖拽，所以拖拽那套挂起逻辑覆盖不到。
    *
    * 这里复用同一个「面板动画中」标记：图形在动画期间按容器等比缩放、recharts 挂起，
    * 动画结束后一次性精确重排。CSS 与 ChartView 那边不需要任何改动。
@@ -832,8 +832,8 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
                 </div>
               )}
               {/* 右侧面板展开按钮：编码模式下它不再只是「展开文件树」——点开后面板直接
-                  展开成四视图选择界面（文件树 / 变更 / 终端 / 浏览器），点哪个侧边面板
-                  就切成哪个界面。通用模式没有这四样，维持原来的单按钮开合，
+                  展开成工作区选择界面（文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文），
+                  点哪个侧边面板就切成哪个界面。通用模式保留原来的单按钮开合，
                   且只在确实打开了预览标签时才出现（否则是点了没反应的按钮）。 */}
               {plainChat ? (
                 showRightToggle && (
@@ -845,8 +845,8 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
                 <button
                   className="chat-collapse-btn chat-collapse-btn--topbar"
                   onClick={toggleRightEntry}
-                  aria-label="展开右侧面板：文件树 / 变更 / 终端 / 浏览器"
-                  {...tip('展开右侧面板：文件树 / 变更 / 终端 / 浏览器')}
+                  aria-label="展开右侧面板：文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文"
+                  {...tip('展开右侧面板：文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文')}
                 >
                   {treeOpen ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
                 </button>
@@ -980,18 +980,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
               </button>
             </div>
           )}
-          {/* 上下文卡片（浮动在聊天区右上角）：卡片外壳与标题由面板自己渲染，含关闭按钮 */}
-          {contextModalOpen && (
-            <AgentContextPanel
-              templateId={runningCard?.template.id ?? null}
-              startedAt={runningCard?.startedAt}
-              requests={reqCount}
-              cumTokens={cumTokens}
-              session={activeSession}
-              project={activeProject}
-              onClose={() => setContextModalOpen(false)}
-            />
-          )}
+          {/* 上下文小面板已移到输入框上下文按钮上方（只显示上下文构成）*/}
           {/* 压缩历史卡片（浮动在聊天区右上角）*/}
           {condenseOpen && (
             <div className="agent-task-card agent-card-condense">
@@ -1202,7 +1191,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
               rejectBtnRef, resolveApproval,
             }}
             shell={{
-              activeProject, activeProjectId, activeSessionId, attachBtnRef,
+              activeProject, activeProjectId, activeSession, activeSessionId, attachBtnRef,
               branchBtnRef, branchMenuOpen, branchMenuRef, branches, cards,
               chatInputAreaRef, checkoutBranch, contextModalOpen, ctxInlineRef,
               currentBranch,
@@ -1274,6 +1263,13 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
           branches={branches}
           checkoutBranch={checkoutBranch}
           onWorkspaceFilesChanged={onWorkspaceFilesChanged}
+          contextPanel={{
+            templateId: runningCard?.template.id ?? null,
+            startedAt: runningCard?.startedAt,
+            requests: reqCount,
+            cumTokens,
+            session: activeSession ?? null,
+          }}
         />
       </div>
     </div>

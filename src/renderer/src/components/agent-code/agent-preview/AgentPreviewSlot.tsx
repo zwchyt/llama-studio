@@ -1,5 +1,5 @@
 // ╔══════════════════════════════════════════════════════════════════════════════╗
-// ║ 区域：AgentPreviewSlot —— 右侧面板槽位（文件树 / 浏览器 / 终端 / 变更 / 预览）║
+// ║ 区域：AgentPreviewSlot —— 右侧面板槽位（文件树 / 浏览器 / 终端 / 变更 / 预览 / 上下文）║
 // ╚══════════════════════════════════════════════════════════════════════════════╝
 // 从 AgentCodeView.tsx 的 JSX 中原样搬出（结构与注释未改），仅把原来靠闭包读取的
 // 状态与回调改为显式 props。
@@ -15,6 +15,7 @@ import { EllipsisVerticalIcon, ChevronRightIcon, EyeIcon, CodeIcon, FolderOpenIc
 import AgentFileTree from '../../AgentFileTree'
 import AgentBrowser, { ANNOTATION_KIND_LABEL, type UiAnnotation } from '../../AgentBrowser'
 import AgentGitDiff from '../../AgentGitDiff'
+import { AgentContextMonitor } from './AgentContextMonitor'
 // 从独立模块引（不是从 ../../MonacoEditor）：那句静态具名导入会把 monaco 整条依赖链拉进本 chunk，
 // 让下面的 React.lazy(MonacoEditor) 彻底失效。见 utils/monacoLang.ts 的说明。
 import { extToMonacoLang } from '../../../utils/monacoLang'
@@ -33,7 +34,7 @@ const PdfViewer = React.lazy(() => import('./PdfViewer').then(m => ({ default: m
 import { PREVIEW_LIMITS, type useAgentPreviewTabs } from '../hooks/useAgentPreviewTabs'
 import type { AniIconHandle } from '../types'
 import type { PanelView, RightPanelMode } from '../hooks/useAgentUiState'
-import type { AgentProject } from '../../../../../shared/types'
+import type { AgentProject, AgentSession } from '../../../../../shared/types'
 
 const MonacoEditor = React.lazy(() => import('../../MonacoEditor'))
 // 终端同理：它拖着整个 @xterm/*（含样式表），而只有用户切到「终端」面板时才需要。
@@ -92,6 +93,14 @@ export type AgentPreviewSlotProps = {
   branches: string[]
   checkoutBranch: (branch: string) => Promise<void>
   onWorkspaceFilesChanged: () => void
+  /** F6 上下文监视面板的数据源（与输入框上方浮层同一套） */
+  contextPanel: {
+    templateId: string | null
+    startedAt?: number
+    requests: number
+    cumTokens: number
+    session: AgentSession | null
+  }
 }
 
 export function AgentPreviewSlot({
@@ -103,7 +112,7 @@ export function AgentPreviewSlot({
   htmlAnnotateActive, htmlAnnotations, injectHtmlAnnotate, toggleHtmlAnnotate,
   clearHtmlAnnotations, removeHtmlAnnotation, sendHtmlAnnotations, sendAnnotationsToAgent,
   gitChanges, gitLoading, gitFocusPath, onGitFocusHandled, refreshGitChanges, onWorkspaceFilesChanged,
-  currentBranch, branches, checkoutBranch,
+  currentBranch, branches, checkoutBranch, contextPanel,
 }: AgentPreviewSlotProps) {
   // 顶层视图名（App 级）直接从 store 读，避免为此再透传一层 props
   const currentView = useStore(s => s.view)
@@ -140,10 +149,10 @@ export function AgentPreviewSlot({
   // treeOnly 只决定面板挂不挂 panel-resizable 类（那条规则改的是预览组的伸缩方式，
   // 见 agent-code.css）；两种情况面板宽度都由 --agent-right-width 定，左缘手柄通用。
   const treeOnly = openPanels.every(v => v === 'files')
-  // 纯「选择工作区」界面（没有任何已打开工作区）：此时右栏只有五张入口卡，
+  // 纯「选择工作区」界面（没有任何已打开工作区）：此时右栏只有入口卡，
   // 没有标签条 / 文件树需要保宽度，面板可以一直缩到窗口实际可用宽度。
   const pickerOnly = rightPanelMode === 'menu' && openPanels.length === 0
-  // 五个工作区全开时「+」已无可添加项，按钮和菜单都不渲染，避免点出空菜单
+  // 所有工作区全开时「+」已无可添加项，按钮和菜单都不渲染，避免点出空菜单
   const allPanelsOpen = openPanels.length > 0 && PANEL_ORDER.every(v => openPanels.includes(v))
 
   // ── 收起动画对齐左栏：两层修正 ——
@@ -637,9 +646,16 @@ export function AgentPreviewSlot({
               <div className={`agent-code-diff-wrap${rightPanelMode === 'diff' ? '' : ' hidden'}`}>
                 <AgentGitDiff data={gitChanges} loading={gitLoading} onRefresh={refreshGitChanges} onOpenFile={openFileAtLine} workspaceDir={activeProject.workspaceDir} focusPath={gitFocusPath} onFocusHandled={onGitFocusHandled} currentBranch={currentBranch} branches={branches} checkoutBranch={checkoutBranch} />
               </div>
+              {/* F6 上下文监视：只在当前工作区是它时挂载（不像浏览器/终端需要保状态），
+                  切到别的工作区即卸载，避免后台继续订阅 metrics / 每秒刷新运行时间。 */}
+              {rightPanelMode === 'context' && (
+                <div className="agent-code-ctx-wrap">
+                  <AgentContextMonitor {...contextPanel} project={activeProject} />
+                </div>
+              )}
               {/* 预览列：文件树模式下与树并排；独立的「预览」工作区里它独占整列（此时树不出现）。
                   没标签时收起——但 preview 模式要留着空态提示，否则点开附件只见一条空槽。 */}
-              <div className={`agent-code-preview-group ${openTabs.length === 0 && rightPanelMode !== 'files' && rightPanelMode !== 'preview' ? 'collapsed' : ''} ${rightPanelMode === 'browser' || rightPanelMode === 'terminal' || rightPanelMode === 'diff' ? 'hidden' : ''}`}>
+              <div className={`agent-code-preview-group ${openTabs.length === 0 && rightPanelMode !== 'files' && rightPanelMode !== 'preview' ? 'collapsed' : ''} ${rightPanelMode === 'browser' || rightPanelMode === 'terminal' || rightPanelMode === 'diff' || rightPanelMode === 'context' ? 'hidden' : ''}`}>
                 <div className={`agent-code-preview${openTabs.length === 0 ? ' agent-code-preview--empty' : ''}`}>
                   <div className="agent-code-preview-header">
                     <div
@@ -913,7 +929,7 @@ export function AgentPreviewSlot({
               </div>
             </>
           )}
-          {/* 「»」展开的工作区选择界面：上下竖排五个入口，点一个是「打开并切过去」 */}
+          {/* 「»」展开的工作区选择界面：上下竖排全部入口，点一个是「打开并切过去」 */}
           {rightPanelMode === 'menu' && (
             <div className="agent-code-panel-picker">
               <div className="agent-code-panel-picker-list">
