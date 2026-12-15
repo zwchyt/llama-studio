@@ -498,8 +498,8 @@ export function parseThinkSegments(content: string): ContentSegment[] {
 // ── segments 时间线（pi 模式）──
 // 时间线切分在 runPiTurn 内实时构建（appendTextDelta/buildSegs）：
 // 思考/正文增量按 <think> 边界切段、工具声明切段，事件到达顺序即真实时间线。
-// 渲染见 renderSegmentsFor：一级标题常驻；链内按时间线分批，过程正文拆到链外以正文气泡渲染，
-// 仅最终正文段独立成泡。
+// 渲染见 renderSegmentsFor：一级标题常驻；链内按真实时间线全平铺（思考段 / 工具卡 /
+// 过程正文同平面直接展示），仅最终正文段独立成泡。
 
 // 思考块渲染节流间隔（与正文流式落盘节奏 ~30ms 同频）。
 // 此前 120ms（8fps）在思考吐字快时每 120ms 跳一大块文字（4-5 个 token），观感「一顿一顿」；
@@ -529,9 +529,8 @@ const ThinkGrid = React.memo(function ThinkGrid() {
 })
 
 // 思考链内的元素（按模型真实时间线排列）：思考续段文本 / 工具卡组 / 过程正文段。
-// 供 ThinkBlock 渲染：一级标题常驻最上方，链内元素按时间线分批——连续的「思考 + 工具」
-// 收成一个二级标题块（批），过程正文段则拆到链外、以普通正文气泡独立渲染，
-// 因此正文会把链切成多段、形成多个二级标题；仅最终正文段留在末尾独立成泡。
+// 供 ThinkBlock 渲染：一级标题常驻最上方，所有元素全平铺、与最终正文同一平面直接展示
+// （不再有外层折叠与二级批折叠）；仅最终正文段留在末尾独立成泡。
 // streaming：该思考续段正在流式生长（恢复思考场景，位于 items 而非 value）。
 // segKey：链内元素的稳定身份，只随「是哪一段」变，不随它在 items 里的位置变。
 // 用源段序号（liveSegs 只追加不插入，下标即身份）；工具组用首个工具 id，这样尾部实时
@@ -543,144 +542,47 @@ type ThinkChainItem =
   // live：该正文段仍在流式生长（时间线最后一段），用轻量流式管线渲染
   | { kind: 'text'; segKey: string; content: string; live?: boolean }
 
-// ── 批（Batch）：思考链内部的组织单位 ──────────────────────────────────────
-// 一段连续的「思考段 + 工具段」合并为一个批，批与批之间由过程正文段切开。
-// 批头即「二级标题」：只显示计数（有工具 →「N 次工具调用 · 1.8s」，纯思考 →「N 次思考」），
-// 点开才是批内时间线。thinkCount = 批内思考段数，toolCount = 批内工具调用总数。
-// active：该批之后尚未出现过程正文段、且整轮仍在流式 → 默认展开；否则默认收起
-// （「跑着的批展开、跑完的批收成一行」，批结束的判据就是其后出现了过程正文）。
-type BatchItem = Extract<ThinkChainItem, { kind: 'think' | 'tools' }>
-
-type ChainEntry =
-  | { kind: 'batch'; segKey: string; items: BatchItem[]; toolCount: number; thinkCount: number; durationMs?: number; active: boolean }
-  | Extract<ThinkChainItem, { kind: 'text' }>
-
-// 时间线 → 批序列：以过程正文段（text）为界，把连续的 think/tools 收成一批。
-// 纯函数，流式与完成态同一套逻辑（与 segments 构建侧的顺序约定保持一致，不做任何排序）。
-function groupIntoBatches(timeline: ThinkChainItem[], streaming: boolean): ChainEntry[] {
-  const out: ChainEntry[] = []
-  let cur: BatchItem[] = []
-  const flush = (): void => {
-    if (!cur.length) return
-    let toolCount = 0
-    let thinkCount = 0
-    // 批内工具总耗时 = 批内各工具段定格时长之和（与链头 chainTotalMs 同一口径）。
-    // 一段都没定格时不带该字段（批还在跑），批头就不显示时长。
-    let toolDurationMs = 0
-    let hasToolDuration = false
-    for (const it of cur) {
-      if (it.kind === 'tools') {
-        toolCount += it.toolCalls.length
-        if (it.durationMs != null) { toolDurationMs += it.durationMs; hasToolDuration = true }
-      } else {
-        thinkCount += 1
-      }
-    }
-    // segKey 取批内首段的身份：批只会向后追加，首段不变 → key 稳定，不重挂
-    out.push({
-      kind: 'batch', segKey: `b:${cur[0]!.segKey}`, items: cur, toolCount, thinkCount,
-      ...(hasToolDuration ? { durationMs: toolDurationMs } : {}),
-      // 活跃态在分组结束后统一判定（只有最后一个批算活跃），见函数末尾
-      active: false,
-    })
-    cur = []
-  }
-  for (const it of timeline) {
-    if (it.kind === 'text') { flush(); out.push(it); continue }
-    cur.push(it)
-  }
-  flush()
-  // 活跃批 = 整轮仍在流式，且这一批之后还没出现过程正文（即它是最后一项）。
-  // 原先这里写的是 active: streaming —— 整轮里所有批都算活跃，于是已经跑完的思考批
-  // 一直挂着运行态像素网格转个不停：模型明明已经在跑工具，上一轮思考还在"思考"。
-  if (streaming) {
-    const last = out[out.length - 1]
-    if (last && last.kind === 'batch') last.active = true
-  }
-  return out
-}
-
 // 思考文本渲染（流式预览 / 完整纯文本窗口 / 短段 Markdown）已抽至
 // ThinkTextContent.tsx；行窗口用共享组件 WindowedText.tsx：默认只挂载有界预览
 // （THINK_PREVIEW_LINES / THINK_PREVIEW_CHARS），「查看完整思考」走行窗口
 // （TEXT_ROW_CHARS 分段，超长自然行不再绕过窗口化）；复制始终使用完整原文。
 
-// 思考段独立折叠块（链内嵌套折叠）：每个思考段（含首段）一个可收起/展开的子块。
-// 展开态只跟「这一段是否还在流式生长」走——思考一结束就立刻折成一行「Thought: Xs」，
-// 与批的「活跃批展开、跑完的批收成一行」是同一套语义。
-// 默认不跟随容器展开态：跟随的话打开思考链会把所有思考段一并铺开，长链又回来了。
-// 用户手动开合过的段保持粘性。工具卡与过程正文不折叠，工具卡始终默认收起。
-// 折叠用 max-height 像素过渡 + 保持挂载，与容器级 ThinkBlock 同方案；展开体有高度上限
-// （.agent-think-fold-body 内部滚动），单段六七十行不会撑长整条链。
-//
-// expandWithContainer：批级联动开关，只由 BatchFold 传 true。批头（「N 次工具调用 / N 次思考」）
-// 是自包含的回合单元，点开它的人想看的就是「这一轮为什么这么做」，所以批开合时其下思考段
-// 一并开合。一级标题（.agent-think-head）不传 —— 它是常驻总标题，跟随会把整条链全铺开。
-const ThinkSegmentFold = React.memo(function ThinkSegmentFold({ content, durationMs, streaming, containerExpanded, expandWithContainer }: {
+// 思考段折叠块（链内条目）：外层思考链全平铺，但思考段本身保持折叠交互——
+// 完成段默认收起（一行「Thought: Xs」/「思考过程」，点击展开），流式段自动展开、
+// 思考结束后自动收起；用户手动开合后保持粘性。
+// 折叠用 max-height 像素过渡 + 保持挂载；展开体不再限高内滚，长思考由 ThinkTextContent
+// 的预览截断 +「查看完整思考」控制。
+const ThinkSegmentFold = React.memo(function ThinkSegmentFold({ content, durationMs, streaming }: {
   content: string
   durationMs?: number
   streaming?: boolean
-  containerExpanded?: boolean
-  /** 是否跟随 containerExpanded 一并开合（仅批级使用，见上方说明） */
-  expandWithContainer?: boolean
 }) {
-  // 只有「本段还在思考」才展开；思考结束（streaming 翻假）由下面的 effect 立即折叠。
   const active = !!streaming
   const bodyRef = useRef<HTMLDivElement>(null)
   const userToggledRef = useRef(false)
   const { expanded, visible, setExpanded, setVisible, expandedRef, onBodyTransitionEnd, collapse, toggle: handleToggle } =
     useCollapseAnimation(bodyRef, { initialExpanded: active, skipFirstAnim: active, beforeToggle: () => { userToggledRef.current = true } })
-  // visible 只在下面的收起 effect 里读「当前是否已挂载」：用 ref 镜像，effect 就不必把 visible 放进依赖。
-  // 放进依赖会出事——空闲预挂载把 visible 置 true 时会重跑 effect，把刚挂载的内容又收回去。
   const visibleRef = useRef(visible)
   visibleRef.current = visible
   // 隐藏段冻结展示输入并停止 rAF 节流；原文仍由消息数据保留，重开时读取最新值。
-  // 必须同时检查外层思考链，否则收起外层后内部 streaming 仍会持续更新隐藏 DOM。
-  const contentActive = visible && expanded && containerExpanded !== false
+  const contentActive = visible && expanded
   const lastVisibleContent = useRef(content)
   if (contentActive) lastVisibleContent.current = content
   const throttle = content.length > 20000 ? 90 : content.length > 8000 ? 60 : THINK_THROTTLE_MS
   const renderContent = useFrameThrottledValue(lastVisibleContent.current, !!streaming && contentActive, throttle)
-  // 展开侧走「渲染期同步置位」而不是 effect + rAF：本段开始流式时，折叠体必须与
-  // 「streaming 翻真」同一个 commit 就把内容挂上。旧写法下本段要晚两帧才挂载，
-  // 而外层 .agent-think-anim 的 max-height 过渡已经开跑 → 展开呈阶梯状、末段再跳一下。
-  // 渲染期 setState 自身是 React 支持的「从 props 派生 state」用法，会立即重渲染本组件再提交，
-  // 不产生额外帧。
+  // 展开侧走渲染期同步置位：本段开始流式时与 streaming 翻真同一个 commit 挂上内容。
   if (!userToggledRef.current && active && (!visible || !expanded)) {
     if (!visible) setVisible(true)
     if (!expanded) setExpanded(true)
   }
-  // 批头联动展开（expandWithContainer）：同样走渲染期同步置位 —— 批体的 max-height 已被
-  // 批头置成 none，段若晚两帧才挂载，批体高度会先小后大，展开时跳一下。
-  // !active 是必要的：本段仍在流式时由上面那条 active 分支负责，两者不能同时写。
-  if (!userToggledRef.current && !active && expandWithContainer && containerExpanded === true && (!visible || !expanded)) {
-    if (!visible) setVisible(true)
-    if (!expanded) setExpanded(true)
-  }
-  // 收起侧仍留在 effect：collapse() 要读 DOM 高度并写 max-height，不能放在渲染期。
   useEffect(() => {
     if (userToggledRef.current) return
     if (active) return
-    // 思考结束（streaming 翻假）→ 立即折成一行「Thought: Xs」，后面的过程正文接着铺开。
-    // 容器收起引起的收起：不跑本段自己的像素过渡，只切状态并保持内容高度，
-    // 由外层 .agent-think-anim 统一按同一时长裁剪。
-    // 否则外层与链内每个折叠块会同时各跑一遍过渡，两层叠加使「收起」的体感速度约为
-    // 「展开」的两倍（内层先把内容压掉、外层再收窗口），这正是展开/收起节奏不一致的来源。
-    // 内容保持挂载也让外层有东西可裁——提前卸载会让收缩途中出现一段空白。
-    if (containerExpanded === false) {
-      const el = bodyRef.current
-      if (el) el.style.maxHeight = 'none'
-      setExpanded(false)
-      return
-    }
-    // 批展开联动：本段由上面的渲染期同步置位保持展开，这里不能再收回去。
-    if (expandWithContainer && containerExpanded === true) return
+    // 思考结束（streaming 翻假）→ 立即折成一行「Thought: Xs」
     if (visibleRef.current && expandedRef.current) collapse()
     else { setExpanded(false); setVisible(false) }
-  }, [streaming, active, containerExpanded, expandWithContainer, collapse])
-  // 与 ThinkBlock 相同的首展开优化：容器预挂载后，各思考段的 Markdown 内容也在
-  // 浏览器空闲时段预挂载（保持收起、不可见）——否则首次点开容器时每个折叠块
-  // 才现解析 Markdown/KaTeX，多段叠加成一帧的重活，表现为首展开卡顿。
+  }, [streaming, active, collapse])
+  // 空闲预挂载：把 Markdown/KaTeX 的首次解析成本从「首次点开」挪到空闲期。
   useEffect(() => {
     if (visible) return
     if (typeof window.requestIdleCallback === 'function') {
@@ -690,28 +592,13 @@ const ThinkSegmentFold = React.memo(function ThinkSegmentFold({ content, duratio
     const t = setTimeout(() => setVisible(true), 300)
     return () => clearTimeout(t)
   }, [visible, setVisible])
-  // 程序化展开（容器点开联动 / 流式自动展开）时直接置自适应高度：不走 0→scrollHeight
-  // 过渡——容器高度测量早于折叠块展开，若留着 max-height:0 会出现「箭头已展开但内容
-  // 被裁剪为空」。手动点击折叠头（userToggled）仍保留展开动画，跳过本 effect。
-  // useLayoutEffect：绘制前生效，折叠块内容随容器同一帧完整呈现。
+  // 流式自动展开直接置自适应高度，不走 0→scrollHeight 过渡（手动点击仍保留展开动画）。
   useLayoutEffect(() => {
     const el = bodyRef.current
     if (!el || userToggledRef.current) return
-    // 程序化展开（流式自动展开 / 批头联动展开）→ 直接置自适应高度，不走 0→scrollHeight 过渡。
-    if (visible && expanded && (active || (expandWithContainer && containerExpanded === true))) {
-      el.style.maxHeight = 'none'
-    }
-  }, [active, visible, expanded, renderContent, containerExpanded, expandWithContainer])
-  // 折叠体内滚动（展开体有高度上限）：流式时贴底跟随最新思考，用户向上滚动阅读时
-  // 暂停贴底、滚回底部附近自动恢复；链运行中段结束不重置滚动位置（保持阅读位置），
-  // 链结束后复位回顶部，再次展开从头阅读
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const stickBottomRef = useRef(true)
-  // 完整思考窗口 / Markdown 的挂载门：初值直接 true。
-  // 段体只有 visible 为真才渲染，visible 为真本身就意味着「要显示」，重型内容应当与段体
-  // 同帧就位。旧写法 useState(active) 在首次挂载时 active 还是 false（外层尚未展开），
-  // 于是先渲染轻量预览、几帧后才换成重型内容——展开瞬间的「闪一下」正来自这里。
-  // 收起后释放逻辑不变：contentActive 变 false → 过渡结束后卸载。
+    if (visible && expanded && active) el.style.maxHeight = 'none'
+  }, [active, visible, expanded, renderContent])
+  // 完整思考窗口 / Markdown 的挂载门。
   const [heavyMounted, setHeavyMounted] = useState(true)
   useEffect(() => {
     if (contentActive) { setHeavyMounted(true); return }
@@ -725,7 +612,10 @@ const ThinkSegmentFold = React.memo(function ThinkSegmentFold({ content, duratio
     if (e.target !== e.currentTarget) return
     onBodyTransitionEnd(e)
     if (e.propertyName === 'max-height' && !expandedRef.current) setHeavyMounted(false)
-  }, [onBodyTransitionEnd])
+  }, [onBodyTransitionEnd, expandedRef])
+  // 折叠体内滚动：流式时贴底跟随最新思考；用户向上滚动阅读时暂停贴底、滚回底部恢复。
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const stickBottomRef = useRef(true)
   useEffect(() => {
     if (!streaming || !contentActive) return
     const el = scrollRef.current
@@ -746,11 +636,11 @@ const ThinkSegmentFold = React.memo(function ThinkSegmentFold({ content, duratio
   const renderMarkdown = useCallback((t: string) => <AgentMarkdown content={t} />, [])
   return (
     <div className="agent-think-fold">
-      <button className="agent-think-fold-head" onClick={handleToggle}>
+      <button className="agent-think-fold-head" onClick={handleToggle} aria-expanded={expanded}>
         {streaming ? (
           <span className="agent-think-fold-label live">思考中</span>
         ) : durationMs != null ? (
-          <span className="agent-think-fold-label">Thought: {formatDuration(durationMs)}</span>
+          <span className="agent-think-fold-label">Think: {formatDuration(durationMs)}</span>
         ) : (
           <span className="agent-think-fold-label">思考过程</span>
         )}
@@ -767,107 +657,8 @@ const ThinkSegmentFold = React.memo(function ThinkSegmentFold({ content, duratio
   )
 })
 
-// ── 二级标题块（链内「批」的容器）────────────────────────────────────────
-// 批头即二级标题：橙色等宽标签（沿用 .agent-think-fold-head 的规格）+ 活跃态像素网格，
-// 只显示计数（有工具 →「N 次工具调用」，纯思考 →「N 次思考」），字号/字重明显低于一级
-// 总标题；批体：左竖线缩进（沿用 .agent-think-body 的规格），内部【原样复用】
-// ThinkSegmentFold 与 ToolCallGroup —— 不新建批内条目组件，保持既有思考块与工具卡形态。
-//
-// 展开态默认跟随 active（活跃批展开、已结束批收起），用户点击后转为粘性、不再被自动态覆盖。
-const BatchFold = React.memo(function BatchFold({ items, toolCount, thinkCount, durationMs, active, onPreviewFile, canUndoFor, onUndo }: {
-  items: BatchItem[]
-  toolCount: number
-  thinkCount: number
-  /** 批内工具总耗时（各工具段定格时长之和）；批还在跑时无值，批头就不显示时长 */
-  durationMs?: number
-  /** 活跃批：整轮仍在流式、且答案还没稳定开始输出 → 默认展开；否则自动收起 */
-  active: boolean
-  onPreviewFile?: (p: string, line?: number) => void
-  canUndoFor?: (tc: NonNullable<AgentMessage['toolCalls']>[number]) => boolean
-  onUndo?: (tc: NonNullable<AgentMessage['toolCalls']>[number]) => void
-}) {
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const userToggledRef = useRef(false)
-  const { expanded, visible, setExpanded, setVisible, expandedRef, onBodyTransitionEnd, collapse, toggle: handleToggle } =
-    useCollapseAnimation(bodyRef, { initialExpanded: active, skipFirstAnim: active, beforeToggle: () => { userToggledRef.current = true } })
-  // 同 ThinkSegmentFold：effect 只读「当前是否已挂载」，用 ref 镜像避免把 visible 放进依赖
-  const visibleRef = useRef(visible)
-  visibleRef.current = visible
-  // 活跃批展开走「渲染期同步置位」：与容器同一个 commit 就把内容挂上，避免批头已展开、
-  // 批体晚两帧才出现的阶梯感（同 ThinkSegmentFold 的展开侧处理）。
-  if (!userToggledRef.current && active && (!visible || !expanded)) {
-    if (!visible) setVisible(true)
-    if (!expanded) setExpanded(true)
-  }
-  // 批结束（其后出现过程正文 / 整轮结束）→ 自动收起；用户手动开合过的批保持粘性。
-  useEffect(() => {
-    if (userToggledRef.current) return
-    if (active) return
-    if (visibleRef.current && expandedRef.current) collapse()
-    else { setExpanded(false); setVisible(false) }
-  }, [active, collapse])
-  // 空闲预挂载：把批内 Markdown / 工具卡的首次解析成本从「首次点开」挪到空闲期（同 ThinkBlock）
-  useEffect(() => {
-    if (visible) return
-    if (typeof window.requestIdleCallback === 'function') {
-      const id = window.requestIdleCallback(() => setVisible(true), { timeout: 1500 })
-      return () => window.cancelIdleCallback(id)
-    }
-    const t = setTimeout(() => setVisible(true), 300)
-    return () => clearTimeout(t)
-  }, [visible, setVisible])
-  // 程序化展开（活跃批）直接置自适应高度：不走 0→scrollHeight 过渡，
-  // 否则批体高度测量早于批内折叠块展开，会出现「批头已开、内容被裁」的观感。
-  useLayoutEffect(() => {
-    const el = bodyRef.current
-    if (active && visible && expanded && el && !userToggledRef.current) el.style.maxHeight = 'none'
-  }, [active, visible, expanded])
-  return (
-    <div className="agent-think-batch">
-      <button className="agent-think-batch-head" onClick={handleToggle} aria-expanded={expanded}>
-        {active && <ThinkGrid />}
-        <span className={`agent-think-fold-label${active ? ' live' : ''}`}>
-          {toolCount > 0 ? `${toolCount} 次工具调用` : `${thinkCount} 次思考`}
-          {/* 工具耗时：与思考段折叠头的「Thought: 515ms」同粒度、同风格（橙色等宽标签） */}
-          {durationMs != null ? ` · ${formatDuration(durationMs)}` : ''}
-        </span>
-        <ChevronRightIcon size={11} className={`agent-think-chevron ${expanded ? 'open' : ''}`} />
-      </button>
-      {visible && (
-        <div className="agent-think-batch-anim" ref={bodyRef} onTransitionEnd={onBodyTransitionEnd}>
-          <div className="agent-think-batch-body">
-            {items.map((it) => (
-              <div key={it.segKey} className="agent-think-item">
-                {it.kind === 'think'
-                  ? (
-                    <ThinkSegmentFold
-                      content={it.content}
-                      durationMs={it.durationMs}
-                      streaming={it.streaming}
-                      containerExpanded={expanded}
-                      // 批级联动：批头展开时，其下思考段一并展开；收起时一并收起。
-                      expandWithContainer
-                    />
-                  )
-                  : (
-                    <ToolCallGroup
-                      toolCalls={it.toolCalls}
-                      onPreviewFile={onPreviewFile!}
-                      canUndoFor={canUndoFor}
-                      onUndo={onUndo}
-                    />
-                  )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-})
-
 // ── 正文段统一渲染：文本气泡 / Mermaid / Chart / SVG 分块 ───────────────────
-// 时间线布局（链外过程正文、最终结论）与传统布局（无 segments 的旧消息）共用这一份实现，
+// 时间线布局（链内过程正文、最终结论）与传统布局（无 segments 的旧消息）共用这一份实现，
 // 避免三处拷贝漂移。keyPrefix 区分来源，避免同一条消息内 key 冲突。
 // wrapUi：是否给图表类块套 .agent-msg-ui（虚线分隔 + 上下留白）。时间线布局需要它把图表与
 // 上方正文隔开；传统布局原本没有这层，保持原样以免视觉变化。
@@ -899,11 +690,12 @@ function renderContentBlocks(content: string, streaming: boolean, keyPrefix: str
   })
 }
 
-// ── 思考链：一级总标题 + 二级标题块（批）/ 链外过程正文 ─────────────────────
-// 一级标题（.agent-think-head）显示模型名 / 速度 / 思考时间，点它收起/展开链内容：
-// 运行中自动展开（过程看得见）、回合结束自动收起（把版面让给最终输出），手动开合后保持粘性。
-// 其下按时间线交替排列「二级标题块（批）」与「过程正文」。过程正文已从思考链中拆出，
-// 作为普通正文气泡独立渲染——正文因此把链切成多段，形成多个链块（多个二级标题）。
+// ── 思考链：一级总标题 + 链内时间线（全平铺）─────────────────────────────────
+// 一级标题（.agent-think-head）显示模型名 / 思考时间 / N 次思考 / N 次工具调用，点它收起/展开整个层级块：
+// 运行中自动展开、回合结束自动收起（把版面让给最终输出），手动开合后保持粘性。
+// 其下按模型真实时间线依次平铺：思考段 / 工具卡组 / 过程正文（普通正文气泡），
+// 整体缩进一档并用左侧半包围胶囊与最终输出形成层次；不再把「思考 + 工具」收成二级批。
+// 各思考段与工具卡仍保留自身的展开/收起交互（默认收起，点开阅读）。
 export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStreaming, msgStreaming, durationMs, items, onPreviewFile, canUndoFor, onUndo, pending, streamStartAt, runTotalMs, meta }: {
   value: string; closed: boolean; isStreaming?: boolean; msgStreaming?: boolean; durationMs?: number
   // pending：首 token 前占位态（同一思考卡头部：「思考中」+ 流开始连续计时，不挂载内容），
@@ -918,8 +710,8 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
   // meta：模型名 + token 计数徽标（调用方按流式/完成态构造），常驻头部「思考过程/思考已中断」
   // 两分支、完成后不消失——取代原「正文底部流式徽标、完成后消失」的展示位置。
   meta?: React.ReactNode
-  // 收纳在本思考块展开体内的链内元素（首段思考 value 之后的交错序列：
-  // think 续段 = 后续思考文本；tools = 工具卡组）。无则思考块保持纯文本。
+  // 链内时间线元素（首段思考 value 之后的交错序列：think 续段 = 后续思考文本；
+  // tools = 工具卡组；text = 过程正文）。无则思考块保持纯文本。
   // 配套渲染回调与 ToolCallGroup 一致（文件预览跳转 / 撤销），由调用方透传。
   items?: ThinkChainItem[]
   onPreviewFile?: (p: string, line?: number) => void
@@ -929,8 +721,7 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
   // thinking
   const thinking = isStreaming
   // 思考链内全部工具卡（items 中 tools 组并集）：存在未完成者（待执行/执行中/待确认）
-  // 则思考链保持展开显示工具执行态（等待工具结果期间不收起），全部完成后恢复自动收起；
-  // 工具总数用于折叠头部「N 次工具调用」标识。
+  // 用于头部计时阶段判定；工具总数用于头部「N 次工具调用」标识。
   const chainToolCalls = (items ?? []).flatMap(it => (it.kind === 'tools' ? it.toolCalls : []))
   const hasLiveTools = !!chainToolCalls.some(t => (t.status ?? 'pending') !== 'done')
   const toolCount = chainToolCalls.length
@@ -995,18 +786,17 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
   // 已下沉到 ThinkSegmentFold（每个思考段独立折叠块各自持有一套）。
   const streamThinkItem = (items ?? []).find((it): it is Extract<ThinkChainItem, { kind: 'think' }> => it.kind === 'think' && !!it.streaming)
 
-  // 链内时间线 → 批序列：把首段思考（value）还原成时间线首项，与 items 一起分批。
-  // 分批结果就是链内最终渲染顺序：批 / 过程正文段 交替（批头一行、过程正文平铺）。
-  //
-  // 运行中整条链（含所有批）保持展开，只有本轮结束才一起收起。
-  const entries = useMemo(() => {
-    const timeline: ThinkChainItem[] = []
-    if (value) timeline.push({ kind: 'think', segKey: 'value', content: value, durationMs, streaming: thinking && !streamThinkItem })
-    if (items?.length) timeline.push(...items)
-    return groupIntoBatches(timeline, !!msgStreaming)
-  }, [value, items, durationMs, thinking, streamThinkItem, msgStreaming])
+  // 链内时间线：把首段思考（value）还原成时间线首项，与 items 按真实顺序平铺。
+  const timeline = useMemo(() => {
+    const t: ThinkChainItem[] = []
+    if (value) t.push({ kind: 'think', segKey: 'value', content: value, durationMs, streaming: thinking && !streamThinkItem })
+    if (items?.length) t.push(...items)
+    return t
+  }, [value, items, durationMs, thinking, streamThinkItem])
+  // 思考段总数（首段 value + 链内续段）：头部「N 次思考」徽标与「N 次工具调用」并列。
+  const thinkCount = timeline.reduce((n, it) => n + (it.kind === 'think' ? 1 : 0), 0)
 
-  // 一级标题常驻、不折叠：外层不再有开合态，链内「批」各自按 active 自动开合（见 BatchFold）。
+  // 一级标题常驻，可点击收起/展开整个层级块；运行中自动展开、回合结束自动收起，手动开合后粘性。
   // 头部「思考中」状态判定：消息仍在流式即「思考中」（思考/工具/正文/段间间隙统一），
   // 不看「本轮是否已出现正文」（流式临时态，会在两种标题间反复重建）。「思考过程 +
   // 思考了 X 秒」的定格标题只在运行结束（done）时生成一次。
@@ -1016,7 +806,7 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
   // 而给容器加上 stopped 样式。
   const wasStopped = !msgStreaming && !thinking && !closed
 
-  // ── 外层收起/展开 ──────────────────────────────────────────────────────
+  // ── 外层层级块收起/展开 ────────────────────────────────────────────────
   // 回合运行期间（思考 / 工具 / 正文）始终展开；只有本轮结束才收起一次。
   // 用户手动点过就保持粘性，直到下一轮开始再交回自动。
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -1036,8 +826,6 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
     if (e.propertyName === 'max-height') manualExpandRef.current = false
     rawBodyTransitionEnd(e)
   }, [rawBodyTransitionEnd])
-  // 运行全程展开，回合结束后才收起；批（active）与外层在这里同一时刻翻状态，
-  // 不会出现「正文一出现就收起、后面又弹开」的两段式。
   // userToggled 只在「新回合开始」时复位：回合中途手动收起后保持粘性。
   const prevStreamingRef = useRef(!!msgStreaming)
   useEffect(() => {
@@ -1054,10 +842,6 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
     // 已经收起就别再调：collapse() 会把 maxHeight 重新撑到内容高度再收回，会闪一下
     if (expandedRef.current) collapse()
   }, [msgStreaming, collapse])
-  // 收起态**不再**空闲预挂载内容体：预挂载会在刷新后（最多 1.5 秒）把内容体挂进来，
-  // 挂载那一刻会带动一次布局变化，表现为「思考过程这一列把下面的正文挤下来一下」。
-  // 首次展开由 expand() 的 else 分支在同一 commit 里 setVisible(true) + setExpanded(true)，
-  // 不依赖预挂载，去掉后展开行为不变，只是首次点开会现场解析一次。
   // 程序化展开（运行中 / 新一轮）直接置自适应高度：内容随流式增长，不能锁死在某个像素值上。
   useLayoutEffect(() => {
     const el = bodyRef.current
@@ -1067,7 +851,7 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
 
   return (
     <div className={`agent-think agent-think-chain ${thinking ? 'thinking' : ''} ${wasStopped ? 'stopped' : ''} ${msgStreaming ? 'agent-think--streaming' : ''}`}>
-      {/* 一级标题：常驻总标题（模型名 / 速度 / 思考时间）——点它收起/展开链内容 */}
+      {/* 一级标题：总标题（模型名 / 速度 / 思考时间 / 统计徽标）——点它收起/展开整个层级块 */}
       <button className="agent-think-head" onClick={handleToggle} aria-expanded={expanded}>
         {showThinking ? (
           <span className="agent-think-status">
@@ -1076,6 +860,8 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
             {/* 实时总时长（含固化工具时长）：思考链未结束前一直显示并持续增长，
                 pending → 思考同一连续时钟（streamStartAt），不回退 */}
             <span className="agent-think-dur">{fmtThinkDur(headMs)}</span>
+            {/* 思考段总数徽标（与完成态一致） */}
+            {thinkCount > 0 && <span className="agent-think-tools-badge">{thinkCount} 次思考</span>}
             {/* 工具执行中：头部同时显示工具总数徽标（与完成态一致） */}
             {toolCount > 0 && <span className="agent-think-tools-badge">{toolCount} 次工具调用</span>}
             {/* 模型名 + token 计数：思考链阶段也常驻（token 源 = 含思考标签的流文本，实时估算增长） */}
@@ -1084,13 +870,17 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
         ) : wasStopped ? (
           <span className="agent-think-status">
             <Brain size={13} className="agent-think-brain" /> 思考已中断
+            {thinkCount > 0 && <span className="agent-think-tools-badge">{thinkCount} 次思考</span>}
             {toolCount > 0 && <span className="agent-think-tools-badge">{toolCount} 次工具调用</span>}
             {meta}
           </span>
         ) : (
           <span className="agent-think-status">
-            <Brain size={13} className="agent-think-brain" /> 思考过程
-            {headMs > 0 && <span className="agent-think-dur">思考了 {fmtThinkDur(headMs)}</span>}
+            <Brain size={13} className="agent-think-brain" />
+            {headMs > 0
+              ? <span className="agent-think-dur">思考了 {fmtThinkDur(headMs)}</span>
+              : '思考过程'}
+            {thinkCount > 0 && <span className="agent-think-tools-badge">{thinkCount} 次思考</span>}
             {toolCount > 0 && <span className="agent-think-tools-badge">{toolCount} 次工具调用</span>}
             {meta}
           </span>
@@ -1099,31 +889,32 @@ export const ThinkBlock = React.memo(function ThinkBlock({ value, closed, isStre
       </button>
       {visible && (
         <div className="agent-think-anim" ref={bodyRef} onTransitionEnd={handleBodyTransitionEnd}>
-          {/* 思考内容层：整体左缩进一档，把「过程/推理」与最左的主标题、最终输出拉开层级。
-              主标题（.agent-think-head）不缩进，最终输出在链外、同样不缩进。 */}
+          {/* 思考内容层：左侧胶囊 + 整体缩进一档，与最终正文形成层次；回合结束整块收起 */}
           <div className="agent-think-content">
-            {/* 二级标题块（批）与链外过程正文交替：批按 active 自动开合，正文以普通正文气泡渲染 */}
-            {entries.length === 0 ? (
+            {timeline.length === 0 ? (
               // pending 阶段（首 token 未到 / 模型加载上下文中）：动态等待提示，替代生硬的「（空）」
-              <div className="agent-think-body">
+              <div>
                 {thinking || pending
                   ? <span className="agent-think-waiting"><i /><i /><i />正在加载上下文…</span>
                   : <span className="agent-think-empty">（暂无内容）</span>}
               </div>
-            ) : entries.map((e) => e.kind === 'batch' ? (
-              <BatchFold
+            ) : timeline.map((e) => e.kind === 'think' ? (
+              <ThinkSegmentFold
                 key={e.segKey}
-                items={e.items}
-                toolCount={e.toolCount}
-                thinkCount={e.thinkCount}
+                content={e.content}
                 durationMs={e.durationMs}
-                active={e.active}
-                onPreviewFile={onPreviewFile}
+                streaming={e.streaming}
+              />
+            ) : e.kind === 'tools' ? (
+              <ToolCallGroup
+                key={e.segKey}
+                toolCalls={e.toolCalls}
+                onPreviewFile={onPreviewFile!}
                 canUndoFor={canUndoFor}
                 onUndo={onUndo}
               />
             ) : (
-              // 过程正文：已从思考链中拆出，按普通正文气泡渲染（同最终结论）
+              // 过程正文：按普通正文气泡渲染（同最终结论），把思考/工具时间线自然分隔
               <React.Fragment key={e.segKey}>
                 {renderContentBlocks(e.content, !!e.live, `prose-${e.segKey}`)}
               </React.Fragment>
@@ -1279,8 +1070,8 @@ export const StreamingMarkdown = React.memo(function StreamingMarkdown({ content
 })
 
 // 旧消息（无 segments）的内容渲染：与 segments 消息同构——
-// 按 <think> 边界切出的片段进 ThinkBlock（一级标题常驻；连续的思考+工具收成二级标题块，
-// 过程正文段拆到链外以普通正文气泡渲染），仅最后一个正文段（最终结论）留在末尾独立成泡；
+// 按 <think> 边界切出的片段进 ThinkBlock（一级标题常驻；思考段与工具卡全平铺展示），
+// 仅最后一个正文段（最终结论）留在末尾独立成泡；
 // 流式期间「最后一段是正文」只是临时最终态，思考恢复后声明式地自动回链。legacy 工具卡
 // 无时间线信息，沿用旧规则收纳进链尾；无思考段时保持传统布局（工具卡独立成组、正文按序成泡）。
 export const StreamingContent = React.memo(function StreamingContent({ content, streaming, thinkDone, toolCalls, runTotalMs, onPreviewFile, canUndoFor, onUndo }: {
@@ -1489,8 +1280,8 @@ export const AniIconButton = React.forwardRef<HTMLButtonElement, {
 // segments 渲染（思考链 / 工具卡 / 正文气泡）：流式分支与完成分支共用同一实现
 // （原为 AgentCodeView 内部闭包，抽到模块级供 AgentMessageRow 复用，避免两处拷贝漂移）。
 //
-// 时间线布局：一级标题常驻；思考段 + 工具卡组按 segments 原序分批收成二级标题块，
-// 过程正文段拆到链外以普通正文气泡渲染（因此正文会把链切成多段）；带 final 标记的
+// 时间线布局：一级标题常驻；思考段 + 工具卡组 + 过程正文段按 segments 原序全平铺，
+// 过程正文以普通正文气泡渲染（与最终正文同一平面）；带 final 标记的
 // 正文段视为最终结论，独立成泡。工具卡一律收进链内（正文不承载工具卡）。
 // 旧消息无该标记，回退到「最后一段 + 标题」的位置判断。
 // 附带保证（沿用原平铺修复）：任意顺序的段都按位渲染，不丢内容。
@@ -1518,12 +1309,11 @@ export function renderSegmentsFor(segments: NonNullable<AgentMessage['segments']
   } else if (lastSeg && lastSeg.kind === 'text' && lastSeg.content.trim() !== '') {
     const raw = lastSeg.content
     const m = /(?:^|\n)#{1,6}[ \t]/.exec(raw)
-    // 流式期间的提升门槛：交错推理（思考→正文→思考）场景下，生长中的过程正文随时是
-    // 「最后一段」，无条件提升会让它跳出链外、思考恢复时又跳回链内。因此流式期间只在
-    // 一种信号下提升：本消息没有思考段（无思考链的普通消息，维持原行为）。
-    // 不再用「出现 Markdown 标题」当信号 —— 过程正文里也常有标题，一提一降会让正文在
-    // 链内外反复横跳。带思考的消息，最终归属一律交给整轮结束时的 final 标记决定。
-    const promotable = !streaming || !sawThink
+    // 流式期间：末尾正在生长的正文段直接提到链外按最终正文流式渲染，避免「先输出在
+    // 思考链胶囊里、整轮结束才跳出链外」的跳动；若模型随后又开始思考/调用工具，下一帧
+    // 它不再是末段，会自然回落到链内成为过程正文。实时尾部工具卡（hasTailTools）说明
+    // 工具已排在正文之后，此时不提升。
+    const promotable = !streaming || !hasTailTools || !sawThink
     if (promotable) {
       finalTextIdx = segments.length - 1
       const cut = m ? (raw[m.index] === '#' ? m.index : m.index + 1) : -1
@@ -1566,7 +1356,7 @@ export function renderSegmentsFor(segments: NonNullable<AgentMessage['segments']
       ...(streaming && i === segments.length - 1 ? { live: true } : {})
     })
   })
-  // 收尾说明：接在最后一个批之后，作为链内最后一段过程正文（排在最终输出之前）。
+  // 收尾说明：接在时间线末尾，作为链内最后一段过程正文（排在最终输出之前）。
   if (finalLeadText != null) items.push({ kind: 'text', segKey: 'final-lead', content: finalLeadText })
   if (hasTailTools) items.push({ kind: 'tools', segKey: `t${tailToolCalls![0]!.id}`, toolCalls: tailToolCalls! })
 
@@ -1578,9 +1368,8 @@ export function renderSegmentsFor(segments: NonNullable<AgentMessage['segments']
         value={value}
         durationMs={valueDurationMs}
         // closed 只表达「本次运行已结束」：流式期间恒 false、运行结束单调翻转为 true。
-        // 不再并入 thinkDone——它是「思考↔正文/工具」的阶段电平，会随模型输出交替往返
-        // 翻转（思考→正文→思考时 false→true→false），曾导致容器「收起 → 重开」反复横跳。
-        // thinkDone 仅保留在下方 isStreaming 中控制「思考中」转圈。
+        // 不并入 thinkDone（「思考↔正文/工具」的阶段电平，会随模型输出交替往返翻转）。
+        // thinkDone 保留在下方 isStreaming 中控制「思考中」转圈。
         closed={!streaming}
         isStreaming={streaming && !o.thinkDone && !hasTailTools && lastSeg?.kind === 'think'}
         msgStreaming={streaming}
@@ -1752,7 +1541,7 @@ export const AgentMessageRow = React.memo(function AgentMessageRow({ msg, isLast
     })
   }, [src.segments, msg.id, isStreaming, liveToolCalls, thinkDone, a, streamStartAt, src.thinkTotalMs, meta])
   if (src.segments && src.segments.length > 0) {
-    // segments 已切分：时间线布局（一级标题常驻 + 二级标题块 + 链外过程正文，最终正文独立成泡），
+    // segments 已切分：时间线布局（一级标题常驻 + 链内全平铺过程，最终正文独立成泡），
     // 完成后同一结构静态渲染（ThinkBlock closed、正文只翻 isStreaming）。
     return (
       <>

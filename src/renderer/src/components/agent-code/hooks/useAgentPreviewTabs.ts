@@ -358,10 +358,20 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
   // jump：来自 diff 行点击 / 正文文件引用，内容渲染完成后滚到该行（带 end 时整段高亮）。
   // 普通打开不传——同时把该路径上残留的陈旧跳转清掉，否则「上次没消费掉的跳转」会劫持这次普通打开。
   const openPreview = useCallback(async (path: string, panelMode: PanelView = 'files', jump?: { start: number; end?: number }) => {
-    previewJumpRef.current.delete(path)
-    const name = baseName(path)
+    // 路径归一化后作为标签身份：同一文件从输入框附件 / 工具卡 / 文件树点进来时，
+    // 分隔符（\ 与 /）与盘符大小写可能不同，不归一化会开出两个同名预览标签。
+    const canonical = isSentinelTabPath(path) ? path : normalizePath(path)
+    const existing = openTabsRef.current.find(t =>
+      isSentinelTabPath(t.path)
+        ? t.path === canonical
+        : normalizePath(t.path).toLowerCase() === canonical.toLowerCase())
+    const tabPath = existing ? existing.path : canonical
+    // 只有重复点击「当前已激活的同一个文件」才提示；首次打开或切到其他已开标签保持静默
+    if (existing && activeTabPathRef.current === existing.path) notify(`「${existing.name}」已在预览中打开`, 'info')
+    previewJumpRef.current.delete(tabPath)
+    const name = baseName(tabPath)
     // 类型判定统一走 kindOf（优先级 image > pdf > docx > doc > 文本，见 utils/fileKind）
-    const kind = kindOf(path)
+    const kind = kindOf(tabPath)
     const isImage = kind === 'image'
     // PDF 走版面渲染（pdf.js 画页面）；DOCX 只有文本抽取一条路。两者都不能当文本读：
     // 主进程 readFile 的 25k token 预算守卫会把二进制残骸估成「内容过多…请使用 Grep」，
@@ -377,16 +387,20 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
     setTreeOpen(true)
     // 已打开则不新增标签（但下面仍会重读一次内容：点文件树 / diff 跳行等于顺手刷新）
     setOpenTabs(prev => {
-      if (prev.some(t => t.path === path)) return prev
-      return [...prev, { path, name, content: null, lines: null, truncated: false, loading: !legacyDoc, error: legacyDoc ? LEGACY_DOC_ERROR : null, isImage, imageDataUrl: null, isBinaryDoc: isPdf || binaryDoc, isPdf, pdfData: null }]
+      const hit = prev.find(t =>
+        isSentinelTabPath(t.path)
+          ? t.path === tabPath
+          : normalizePath(t.path).toLowerCase() === tabPath.toLowerCase())
+      if (hit) return prev
+      return [...prev, { path: tabPath, name, content: null, lines: null, truncated: false, loading: !legacyDoc, error: legacyDoc ? LEGACY_DOC_ERROR : null, isImage, imageDataUrl: null, isBinaryDoc: isPdf || binaryDoc, isPdf, pdfData: null }]
     })
-    setActiveTabPath(path)
-    if (jump) previewJumpRef.current.set(path, jump)
+    setActiveTabPath(tabPath)
+    if (jump) previewJumpRef.current.set(tabPath, jump)
     if (legacyDoc) return
     // 图片：读为 data URL 直接渲染 <img>，不当文本读（二进制会被拒）
     if (isImage) {
-      const r = await window.api.readFileBase64(path, { maxBytes: IMAGE_LIMITS.PREVIEW })
-      setOpenTabs(prev => prev.map(t => t.path === path ? {
+      const r = await window.api.readFileBase64(tabPath, { maxBytes: IMAGE_LIMITS.PREVIEW })
+      setOpenTabs(prev => prev.map(t => t.path === tabPath ? {
         ...t, loading: false, isImage: true,
         error: r.success ? null : (r.error || '读取失败'),
         imageDataUrl: r.success ? (r.dataUrl ?? null) : null,
@@ -394,27 +408,27 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
       return
     }
     if (isPdf || binaryDoc) {
-      const r = await window.api.readFileBase64(path)
+      const r = await window.api.readFileBase64(tabPath)
       const base64 = r.dataUrl?.split(',')[1] ?? ''
       if (!r.success || !base64) {
-        setOpenTabs(prev => prev.map(t => t.path === path ? { ...t, loading: false, error: r.error || '读取失败' } : t))
+        setOpenTabs(prev => prev.map(t => t.path === tabPath ? { ...t, loading: false, error: r.error || '读取失败' } : t))
         return
       }
       // read-file-base64 没有体积上限，而版面渲染要把整个 PDF 待在内存里解码：
       // 超过约 48MB（base64 后 64M 字符）直接拒，免得主进程 readFileSync 与解码一起把界面冻住
       if (base64.length > BINARY_DOC_MAX_B64) {
-        setOpenTabs(prev => prev.map(t => t.path === path ? { ...t, loading: false, error: '文件过大（超过约 48MB），预览里不解码' } : t))
+        setOpenTabs(prev => prev.map(t => t.path === tabPath ? { ...t, loading: false, error: '文件过大（超过约 48MB），预览里不解码' } : t))
         return
       }
       const bytes = decodeBase64Bytes(base64)
       // PDF：字节交给 PdfViewer 逐页画 canvas（它自己会复制一份再交给 pdf.js）
       if (isPdf) {
-        setOpenTabs(prev => prev.map(t => t.path === path ? { ...t, loading: false, pdfData: bytes } : t))
+        setOpenTabs(prev => prev.map(t => t.path === tabPath ? { ...t, loading: false, pdfData: bytes } : t))
         return
       }
       // DOCX：抽取纯文本，只读展示
       const text = await extractTextFromBuffer(name, bytes.buffer as ArrayBuffer)
-      setOpenTabs(prev => prev.map(t => t.path === path ? {
+      setOpenTabs(prev => prev.map(t => t.path === tabPath ? {
         ...t,
         loading: false,
         // 抽不出任何文本时给一句能看懂的话，别把解析库的异常抛给人看
@@ -426,9 +440,9 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
     }
     // 已打开过的标签按它当前已加载的档位重读：重开（点文件树 / diff 跳行）不该把
     // 「加载更多」的进度打回 128KB 初始档。
-    const want = Math.min(openTabsRef.current.find(t => t.path === path)?.loadedBytes ?? PREVIEW_MAX_BYTES, PREVIEW_LIMITS.HARD)
-    const { res, content } = await readPreviewText(path, want)
-    setOpenTabs(prev => prev.map(t => t.path === path ? {
+    const want = Math.min(openTabsRef.current.find(t => t.path === tabPath)?.loadedBytes ?? PREVIEW_MAX_BYTES, PREVIEW_LIMITS.HARD)
+    const { res, content } = await readPreviewText(tabPath, want)
+    setOpenTabs(prev => prev.map(t => t.path === tabPath ? {
       ...t,
       loading: false,
       error: res.success ? null : (res.error || '读取失败'),
@@ -490,19 +504,25 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
     const key = `${MEM_IMG_PREFIX}${name}#${fingerprint(dataUrl)}`
     setRightPanelMode(panelMode)
     setTreeOpen(true)
+    // 同一张图片（dataUrl 完全一致）即使文件名不同也复用已有标签，不重复开
+    const existing = openTabsRef.current.find(t => t.path === key || (t.isImage && t.imageDataUrl === dataUrl))
+    const tabPath = existing ? existing.path : key
+    if (existing && existing.imageDataUrl === dataUrl && activeTabPathRef.current === existing.path) {
+      notify(`「${existing.name}」已在预览中打开`, 'info')
+    }
     setOpenTabs(prev => {
-      const hit = prev.find(t => t.path === key)
+      const hit = prev.find(t => t.path === tabPath)
       if (hit) {
         return hit.imageDataUrl === dataUrl ? prev
-          : prev.map(t => t.path === key ? { ...t, imageDataUrl: dataUrl, loading: false, error: null } : t)
+          : prev.map(t => t.path === tabPath ? { ...t, imageDataUrl: dataUrl, loading: false, error: null } : t)
       }
       return [...prev, {
-        path: key, name, content: null, lines: null, truncated: false,
+        path: tabPath, name, content: null, lines: null, truncated: false,
         loading: false, error: null, isImage: true, imageDataUrl: dataUrl,
         isBinaryDoc: false, isPdf: false, pdfData: null,
       }]
     })
-    setActiveTabPath(key)
+    setActiveTabPath(tabPath)
   }, [])
 
   // 打开一段「内存文本」（气泡里点折叠/引用/代码胶囊）：不读盘，内容直接进标签。
@@ -625,9 +645,9 @@ export function useAgentPreviewTabs({ setRightPanelMode, setTreeOpen, closePanel
   // 打开文件的通用回调（可选跳转到指定行）：Git 变更面板与工具卡（Read 文件名跳读取起始行）共用。
   // 用 useCallback 固定引用——此前内联箭头每次渲染新建，击穿 AgentGitDiff 内部文件块的 memo，
   // 导致点一次按钮就对全部 diff 行重跑高亮计算。
-  const openFileAtLine = useCallback((abs: string, line?: number, endLine?: number) => {
-    if (line != null) void openPreviewAtLine(abs, line, endLine)
-    else void openPreview(abs)
+  const openFileAtLine = useCallback((abs: string, line?: number, endLine?: number, panelMode: PanelView = 'files') => {
+    if (line != null) void openPreviewAtLine(abs, line, endLine, panelMode)
+    else void openPreview(abs, panelMode)
   }, [openPreviewAtLine, openPreview])
 
   return {

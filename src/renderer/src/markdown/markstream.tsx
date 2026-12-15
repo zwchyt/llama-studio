@@ -135,7 +135,6 @@ function MsFileInlineCode({ node }: MsNodeProps<MsInlineCodeNode>) {
       className="chat-code-in-line chat-code-file-link"
       role="link"
       tabIndex={0}
-      title={`打开 ${text}`}
       onClick={() => { if (!isTextSelected()) void openFileRef(target.abs, target.line, target.endLine) }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -194,7 +193,6 @@ function MsFileLink(props: MsNodeProps<MsLinkNode>) {
     <a
       href={href}
       className="chat-code-file-link"
-      title={`打开 ${href}`}
       onClick={(e) => {
         e.preventDefault()
         if (!isTextSelected()) void openFileRef(target.abs, target.line, target.endLine)

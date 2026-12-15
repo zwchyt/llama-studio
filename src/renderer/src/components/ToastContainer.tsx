@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNotificationStore, type ToastType } from '../store/notificationStore'
-import { X, CheckCircle, AlertCircle, Info } from 'lucide-react'
+import { CheckCircle, AlertCircle, Info } from 'lucide-react'
 
 const iconMap = {
   error: AlertCircle,
@@ -16,9 +16,9 @@ const iconMap = {
  *  height / padding / margin 同步收缩，同列后面的通知跟着平滑上移；
  *  收完（高度已是 0）才由 store 从列表移除，此时删 DOM 不会再有任何跳动。 */
 function ToastItem({
-  id, message, type, exiting, onClose,
+  message, type, exiting,
 }: {
-  id: string; message: string; type: ToastType; exiting: boolean; onClose: (id: string) => void
+  message: string; type: ToastType; exiting: boolean
 }) {
   const [show, setShow] = useState(false)
   const elRef = useRef<HTMLDivElement>(null)
@@ -56,31 +56,21 @@ function ToastItem({
     >
       <Icon size={16} style={{ flexShrink: 0 }} />
       <span style={{ flex: 1 }}>{message}</span>
-      <button
-        onClick={() => onClose(id)}
-        style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, opacity: 0.6, flexShrink: 0 }}
-        aria-label="关闭通知"
-      >
-        <X size={14} />
-      </button>
     </div>
   )
 }
 
 export default function ToastContainer() {
   const toasts = useNotificationStore(s => s.toasts)
-  const removeToast = useNotificationStore(s => s.removeToast)
 
   return (
     <div className="app-toast-host">
       {toasts.map(toast => (
         <ToastItem
           key={toast.id}
-          id={toast.id}
           message={toast.message}
           type={toast.type}
           exiting={!!toast.exiting}
-          onClose={removeToast}
         />
       ))}
     </div>

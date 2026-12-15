@@ -2438,6 +2438,12 @@ input[type="reset"]:not(:disabled) {
   color: var(--success);
 }
 
+/* 普通提示：不用纯白底，掺一档当前主题的文字色做浅灰面，随主题自动变深/变浅 */
+.app-toast--info {
+  background: color-mix(in srgb, var(--text) 6%, var(--surface-solid));
+  border-color: color-mix(in srgb, var(--text) 12%, var(--border-strong));
+}
+
 .app-toast--info>svg {
   color: var(--text-secondary);
 }

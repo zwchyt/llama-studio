@@ -191,7 +191,6 @@ export default function CodeBlock({ language, value, showLineNumbers, isStreamin
             <button
               className="chat-code-source"
               onClick={source.onOpen}
-              title={`打开 ${source.label}`}
               aria-label={`打开 ${source.label}`}
             >
               {source.label}
@@ -211,7 +210,6 @@ export default function CodeBlock({ language, value, showLineNumbers, isStreamin
       <div
         className={`chat-code-body ${showLineNumbers && !windowedAny ? 'with-lines' : ''} ${collapsed ? 'hidden' : ''} ${source ? 'is-file-link' : ''}`}
         onClick={source ? handleBodyClick : undefined}
-        title={source ? `打开 ${source.label}` : undefined}
       >
         {windowedAny ? (
           <WindowedText

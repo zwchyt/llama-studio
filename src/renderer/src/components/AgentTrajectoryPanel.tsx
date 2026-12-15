@@ -211,7 +211,8 @@ export function AgentTrajectoryPanel({ piSessionId }: { piSessionId: string | nu
   const [srcFilter, setSrcFilter] = useState<'all' | TrajEntry['src']>('all')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<number | null>(null)
-  const [collapsedTurns, setCollapsedTurns] = useState<ReadonlySet<string>>(new Set())
+  // 默认全部折叠：集合里只记「用户手动展开过的轮次」，新到的轮次默认也是折叠态
+  const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(new Set())
   const [showAll, setShowAll] = useState(false)
   const [clearing, setClearing] = useState(false)
   const cursorRef = useRef(0)
@@ -223,7 +224,7 @@ export function AgentTrajectoryPanel({ piSessionId }: { piSessionId: string | nu
     setEntries([])
     cursorRef.current = 0
     setSelected(null)
-    setCollapsedTurns(new Set())
+    setExpandedTurns(new Set())
     setShowAll(false)
     followRef.current = true
   }, [piSessionId])
@@ -276,7 +277,7 @@ export function AgentTrajectoryPanel({ piSessionId }: { piSessionId: string | nu
       cursorRef.current = 0
       setEntries([])
       setSelected(null)
-      setCollapsedTurns(new Set())
+      setExpandedTurns(new Set())
       followRef.current = true
     } finally {
       setClearing(false)
@@ -371,14 +372,14 @@ export function AgentTrajectoryPanel({ piSessionId }: { piSessionId: string | nu
 
   const allTurnKeys = useMemo(() => groups.map(g => g.key), [groups])
   const allTurnsCollapsed =
-    allTurnKeys.length > 0 && allTurnKeys.every(k => collapsedTurns.has(k))
+    allTurnKeys.length > 0 && allTurnKeys.every(k => !expandedTurns.has(k))
 
   const toggleAllTurns = (): void => {
-    setCollapsedTurns(allTurnsCollapsed ? new Set() : new Set(allTurnKeys))
+    setExpandedTurns(allTurnsCollapsed ? new Set(allTurnKeys) : new Set())
   }
 
   const toggleTurn = (key: string): void => {
-    setCollapsedTurns(prev => {
+    setExpandedTurns(prev => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
       else next.add(key)
@@ -535,7 +536,7 @@ export function AgentTrajectoryPanel({ piSessionId }: { piSessionId: string | nu
             </button>
           )}
           {shownGroups.map(g => {
-            const collapsed = collapsedTurns.has(g.key)
+            const collapsed = !expandedTurns.has(g.key)
             const span =
               g.items.length > 1 ? g.items[g.items.length - 1].ts - g.items[0].ts : 0
             return (

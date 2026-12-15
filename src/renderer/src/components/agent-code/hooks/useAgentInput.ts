@@ -524,7 +524,11 @@ export function useAgentInput({ draftScope = 'default', attachScope = 'default' 
   }, [handleFilePickerAttach, attachFromFiles])
 
   const handleFilePickerRemove = useCallback((path: string) => {
-    // 附件是唯一的真相源（弹窗左侧「已选」由它派生），按路径摘掉即可两边同步
+    // 附件是唯一的真相源（弹窗左侧「已选」由它派生），按路径摘掉即可两边同步；
+    // 同时摘掉编辑器里对应胶囊，否则输入框里还留着已取消的文件
+    attachedFilesRef.current
+      .filter(a => a.path === path)
+      .forEach(a => editorRef.current?.removeChip(a.id))
     setAttachedFiles(prev => prev.filter(a => a.path !== path))
   }, [])
 

@@ -40,7 +40,7 @@ html.theme-dark .sidebar-wrapper {
                   宽度必须挂在这个状态上——挂到下面那个上，悬浮展开时 wrapper 就会跟着变宽、
                   把主界面整块往右挤。
    .icon-only   = collapsed && !hoverExpanded，即"真的只剩图标在显示"。
-                  它**只做两件事**：隐藏导航项文字、让会话槽淡出。
+                  它**只做两件事**：隐藏导航项文字、把会话槽切换为窄轨迷你形态。
                   刻意不碰任何几何（内边距、对齐都沿用展开态）——见下面收起宽度的说明。
    两者在"收起且没悬浮"时同时成立；悬浮展开时只有 .collapsed 成立。 */
 /* 收起宽度取 60px（不是 50）：**为了让两态的几何完全一致**。
@@ -62,8 +62,8 @@ html.theme-dark .sidebar-wrapper {
    叠起来就是「收完了停一下再啪地变过去」。）
    下面这条 .nav-item>*:not(:first-child) 是收起态唯一的"内容"改动：把 <span> 标签藏掉。
    注意它按**子节点位置**判定，所以「图标必须是第一个子节点」是硬约束。
-   模式切换那两个按钮也吃这条，但看不出效果：收起时父级 .sidebar-agent-slot 整块淡出，
-   见下。 */
+   模式切换那两个按钮也吃这条，但看不出效果：收起时模式切换改成竖排图标（见下方
+   .icon-only .sidebar-mode-switch）。 */
 
 .sidebar-wrapper.icon-only .nav-item>*:not(:first-child) {
   display: none;
@@ -73,17 +73,108 @@ html.theme-dark .sidebar-wrapper {
   display: none;
 }
 
-/* 会话槽（模式切换 + 会话列表）：收起时**随宽度一起淡出**，而不是最后一帧整块消失
-   （那会看着像「停一下再啪地变过去」）。opacity 的过渡放在基础规则上，
-   真正不占位要等宽度动画走完——.slot-gone 由 Sidebar.tsx 在 250ms 后挂上，
-   那时它已经淡到 0，所以那一下 display:none 不产生可见变化。 */
+/* 收起态会话槽（模式切换 + 会话列表）保留在 60px 窄轨里：
+   模式切换改为上下两枚图标按钮，会话列表压缩成「只显示标题前几位」的迷你列表，
+   收起后不必再点开导航栏也能切模式、切会话。 */
 .sidebar-wrapper.icon-only .sidebar-agent-slot {
-  opacity: 0;
-  pointer-events: none;
+  width: 100%;
+  margin-top: 8px;
+  padding-top: 8px;
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.sidebar-wrapper.slot-gone .sidebar-agent-slot {
+/* 模式切换竖排：两枚图标上下排列，选中面改为上下平移 */
+.sidebar-wrapper.icon-only .sidebar-mode-switch {
+  grid-template-columns: 1fr;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 6px;
+  border-radius: 10px;
+}
+
+.sidebar-wrapper.icon-only .sidebar-mode-switch::before {
+  width: 100%;
+  height: 50%;
+  bottom: auto;
+  border-radius: 9px;
+}
+
+.sidebar-wrapper.icon-only .sidebar-mode-switch:has(.nav-item.active:last-child)::before {
+  transform: translateY(100%);
+  border-radius: 9px;
+}
+
+.sidebar-wrapper.icon-only .sidebar-mode-switch .nav-item,
+.sidebar-wrapper.icon-only .sidebar-mode-switch .nav-item:last-child {
+  height: 32px;
+  padding: 0;
+  border-radius: 9px;
+}
+
+/* 迷你会话列表：隐藏新建 / 搜索 / 分组标题 / 时间 / 操作菜单 / 图标，
+   行宽收成 38px，只居中显示标题前几位（标题截断在 AgentSessionSidebar 里做） */
+.sidebar-wrapper.icon-only .agent-code-sidebar-slot {
+  width: 100%;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-session-new-btn,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-sidebar-filter,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-sidebar-header,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-chat-empty,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-proj-menu-wrap,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-session-time,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-chat-icon,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-project-item {
   display: none;
+}
+
+/* 编码模式：项目行隐藏后，把所有项目下的会话分组强制展开，只列会话 */
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-project-group {
+  padding: 0;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-child-wrap {
+  max-height: none;
+  opacity: 1;
+  overflow: visible;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-child-wrap:not(.open) .agent-code-session-item {
+  opacity: 1;
+  transform: none;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-child-sessions {
+  padding: 2px 0;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-session-list {
+  padding-bottom: 6px;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-chat-item,
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-session-item {
+  width: 100%;
+  max-width: none;
+  margin: 1px 0;
+  padding: 6px 2px;
+  gap: 0;
+  justify-content: center;
+  font-size: 10px;
+  line-height: 1.4;
+  border-radius: 6px;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-session-item::before {
+  display: none;
+}
+
+.sidebar-wrapper.icon-only .agent-code-sidebar .agent-code-session-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 0;
+  text-align: center;
 }
 
 /* ── 悬浮展开：与「点按钮展开」走**同一条路径** —— wrapper 变宽，把主界面推开 ──
@@ -128,7 +219,7 @@ html.theme-dark .sidebar-wrapper {
      所以吃紧的只有它。 */
   flex-shrink: 1;
   min-height: 0;
-  /* 收起时随宽度一起淡出（见上面的 .icon-only / .slot-gone） */
+  /* 收起态改为窄轨迷你形态（见上面的 .icon-only .sidebar-agent-slot） */
   transition: opacity .18s ease;
 }
 

@@ -26,6 +26,7 @@ import type { useAgentProjects } from './useAgentProjects'
 import type { useAgentGit } from './useAgentGit'
 import type { RunPiTurn } from './useAgentLoop'
 import type { AgentMsgRowActions } from '../types'
+import type { PanelView } from './useAgentUiState'
 
 import React from 'react'
 
@@ -55,7 +56,7 @@ export function useAgentMessageActions({
   editDraft: string
   setEditDraft: React.Dispatch<React.SetStateAction<string>>
   /** 打开文件（可选跳行）：供消息行的「预览文件」动作使用（来自预览域） */
-  openFileAtLine: (abs: string, line?: number) => void
+  openFileAtLine: (abs: string, line?: number, endLine?: number, panelMode?: PanelView) => void
   /** 打开 Git diff：供消息行的工具卡「查看变更」动作使用（来自 Git 域） */
   openGitDiffAt: ReturnType<typeof useAgentGit>['openGitDiffAt']
   /** 语音朗读（来自 useTts）：仅纯聊天模式的消息行会用到 */
@@ -284,11 +285,16 @@ export function useAgentMessageActions({
   const canUndoFor = useCallback((tc: NonNullable<AgentMessage['toolCalls']>[number]) => !!backupsRef.current[tc.id], [])
   const onUndoTool = useCallback((msgId: string, tc: NonNullable<AgentMessage['toolCalls']>[number]) => { void handleUndo(msgId, tc.id) }, [handleUndo])
 
+  // 消息 / 工具卡里点文件路径或图片：直接打开右侧「预览」工作区，不再拉出文件树面板
+  const previewFileInPreviewPanel = useCallback(
+    (abs: string, line?: number) => openFileAtLine(abs, line, undefined, 'preview'),
+    [openFileAtLine],
+  )
   // 已完成消息行动作经「稳定 ref」传给 memo 行组件：ref 引用不变，useCallback 依赖
   // 漂移不会击穿 AgentMessageRow 的 React.memo（流式期间已完成行整行跳过 reconcile）。
   const msgRowActionsRef = useRef<AgentMsgRowActions>(null!)
   msgRowActionsRef.current = {
-    onPreviewFile: openFileAtLine,
+    onPreviewFile: previewFileInPreviewPanel,
     canUndoFor,
     onUndo: onUndoTool,
     openGitDiffAt,

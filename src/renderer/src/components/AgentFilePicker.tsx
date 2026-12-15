@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react'
 import { ChevronLeft, Search, X, File, Folder, FolderOpen, Check, Loader2, HardDrive } from 'lucide-react'
 import { baseName } from './agent-code/utils/paths'
 import { useBubbleTip } from './useBubbleTip'
@@ -90,6 +90,35 @@ export default function AgentFilePicker({ workspaceDir, attached, onAttach, onRe
   // 搜索框常驻展开：面板一打开就能直接输入
   useEffect(() => {
     searchInputRef.current?.focus()
+  }, [])
+
+  // 宽度跟随输入框工具栏收窄，不再固定 560px 被输入框边框裁掉：
+  // 优先保持左缘贴「选择文件」按钮；右侧放不下时向左平移，面板整体始终留在工具栏内。
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    const anchor = panel?.parentElement
+    if (!panel || !anchor) return
+    const host = panel.closest('.chat-input-tools') ?? panel.closest('.chat-input-field')
+    if (!(host instanceof HTMLElement)) return
+    const EDGE = 8
+    const apply = (): void => {
+      const hr = host.getBoundingClientRect()
+      const ar = anchor.getBoundingClientRect()
+      const width = Math.min(560, Math.max(160, hr.width - EDGE * 2))
+      const anchorOffset = ar.left - hr.left
+      const maxLeft = Math.max(EDGE, hr.width - EDGE - width)
+      const left = Math.max(EDGE, Math.min(anchorOffset, maxLeft))
+      panel.style.width = `${Math.round(width)}px`
+      panel.style.left = `${Math.round(left - anchorOffset)}px`
+    }
+    apply()
+    const ro = new ResizeObserver(apply)
+    ro.observe(host)
+    window.addEventListener('resize', apply)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', apply)
+    }
   }, [])
 
   const filteredEntries = useMemo(() => {

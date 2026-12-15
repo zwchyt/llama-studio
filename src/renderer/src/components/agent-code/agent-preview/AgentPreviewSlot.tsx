@@ -261,7 +261,7 @@ export function AgentPreviewSlot({
       const noContent = !el || !tabs || plainChat || openPanels.length === 0
       if (noContent) {
         // 面板收起 / 无标签 / 通用模式：恢复窗口基础 minWidth，并清掉槽的下限变量
-        void window.api.windowSetMinWidth(900)
+        void window.api.windowSetMinWidth(520)
         const host = el?.parentElement
         if (host?.style.getPropertyValue('--agent-panel-min-w')) {
           host.style.removeProperty('--agent-panel-min-w')
@@ -344,7 +344,7 @@ export function AgentPreviewSlot({
       if (collapsed) {
         // 面板已滑出：窗口下限回到基础值（不收窄的话窗口永远跨不过自动收起阈值），
         // 但 --agent-panel-min-w 保留——展开动画的第一帧就要用它。
-        void window.api.windowSetMinWidth(900)
+        void window.api.windowSetMinWidth(520)
         return
       }
       const hostEl = host.closest('.agent-code-host') as HTMLElement | null
@@ -354,7 +354,7 @@ export function AgentPreviewSlot({
       // 窗口 minWidth 只按会话区下限算，不再把右栏内容宽度算进去：
       // 否则「变更」这类头部较宽的视图会把窗口下限抬到 1200+，窗口根本缩不到
       // 自动收起阈值，表现就是“只有变更不会自动收起”。右栏宽度交给自动收起处理。
-      void window.api.windowSetMinWidth(hostLeft + sidebarW + 696 + 16 + 24)
+      void window.api.windowSetMinWidth(hostLeft + sidebarW + 320 + 16 + 24)
     }
     // 首次同步必须 force：此刻如果正处于展开动画（animatingRef 已置位），
     // --agent-panel-min-w 仍然要在绘制前算好，否则动画第一帧没有正确下限。
@@ -373,7 +373,7 @@ export function AgentPreviewSlot({
       ro.disconnect()
       syncRef.current = null
       // 组件卸载（切换到其他视图）恢复窗口基础 minWidth
-      void window.api.windowSetMinWidth(900)
+      void window.api.windowSetMinWidth(520)
     }
     // treeOpen：面板收起/展开切换时强制重算（collapsed 类变化不在 effect 依赖里）
     // rightPanelMode：切换视图时各视图头部显隐变化，重算取当前可见视图的下限

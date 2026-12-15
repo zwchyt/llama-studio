@@ -878,15 +878,11 @@ export const ToolCallCard = React.memo(function ToolCallCard({ tc, index, total,
   // 否则旧会话每次打开都会被判成「生成中」，白白走一遍流式态渲染与节流。
   const argsStreaming = tc.argsComplete === false
   const canRestore = done && canUndo && !tc.restored && BACKUP_TOOLS.has(tc.name)
-  // 展开/收起动画：与 ThinkBlock 同方案——由 useCollapseAnimation 提供
-  // handleToggle / onBodyTransitionEnd。裁剪层 max-height 像素过渡，首次展开后保持挂载
-  // （visible），收起只收到 0 不卸载，避免 diff/高亮重解析卡顿。
+  // 展开/收起动画：由 useCollapseAnimation 提供 handleToggle / onBodyTransitionEnd。
+  // 裁剪层 max-height 像素过渡，首次展开后保持挂载（visible），收起只收到 0 不卸载，
+  // 避免 diff/高亮重解析卡顿。
   // 工具卡始终默认收起：是否展开由用户逐卡手动决定，无全局批量开关。
   const bodyRef = useRef<HTMLDivElement>(null)
-  // 注意：Write/Edit 流式期间**不自动展开**。曾试过按 useCollapseAnimation 注释里的
-  // 「自动展开」约定接上，但实时预览每帧长高、卡片会持续把界面顶开，打断阅读；且与
-  // 上面「工具卡始终默认收起」的既有约定冲突。改动仍在卡片里照常渲染（含实时 diff /
-  // 尾部窗口高亮），用户点一下就能看到，展开后是实时跟进的。
   const { expanded, visible, onBodyTransitionEnd, toggle: handleToggle } =
     useCollapseAnimation(bodyRef)
 
@@ -1012,6 +1008,7 @@ export const ToolCallCard = React.memo(function ToolCallCard({ tc, index, total,
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleToggle() }
           }}
         >
+          <span className="agent-tool-call-prefix">Tool:</span>
           <span className="agent-tool-call-icon">
             <Icon size={13} />
           </span>
@@ -1215,7 +1212,7 @@ export const FileChangeSummary = React.memo(function FileChangeSummary({ toolCal
         </span>
         {/* 头部右侧「撤销」：折叠/展开态均可用，一键写回本次修改前的原文件内容（仅当前会话内存备份有效）。
             disabled 的按钮收不到鼠标事件，事件挂外层 span 保住提示（常驻包裹，disabled 翻转不重挂） */}
-        <span style={{ display: 'inline-flex' }} {...tip('撤销本次全部修改（仅当前会话内存备份有效）')}>
+        <span className="agent-file-changes-undo-wrap" {...tip('撤销本次全部修改（仅当前会话内存备份有效）')}>
           <button className="agent-file-changes-undo" aria-label="撤销本次全部修改" disabled={!canUndoAll} onClick={e => { e.stopPropagation(); onUndoAll?.() }}>
             <Undo2 size={11} /> 撤销
           </button>

@@ -332,9 +332,11 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
 
   useEffect(() => { resize() }, [resize])
 
-  const emit = useCallback(() => {
-    onChange(serialize())
+  const emit = useCallback((): RichValue => {
+    const v = serialize()
+    onChange(v)
     resize()
+    return v
   }, [serialize, onChange, resize])
 
   const caretAt = useCallback((offset: number) => {
@@ -364,6 +366,21 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
     pre.setEnd(r.endContainer, r.endOffset)
     return serializeIds(pre.cloneContents()).text.length
   }, [])
+
+  // 只有胶囊没有正文时，无论点击、删除还是浏览器默认行为，都把光标钉在第一个胶囊之前。
+  // 浏览器对 contenteditable=false 胶囊前后的光标处理不一致，单点 onFocus/onInput 拦不住
+  // “第二次输入后光标跑到引用文件后面”，因此在 selectionchange 里统一纠偏。
+  useEffect(() => {
+    const enforceCaretBeforeChips = (): void => {
+      const el = elRef.current
+      if (!el || document.activeElement !== el) return
+      const text = serializeIds(el).text.split(CHIP_MARK).join('')
+      if (text.length !== 0) return
+      if (caretOffset() !== 0) caretAt(0)
+    }
+    document.addEventListener('selectionchange', enforceCaretBeforeChips)
+    return () => document.removeEventListener('selectionchange', enforceCaretBeforeChips)
+  }, [caretOffset, caretAt])
 
   // 点开过公式：等光标离开那段源码后再收起渲染
   const needsReformatRef = useRef(false)
@@ -679,11 +696,29 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
         if (mathEl && elRef.current?.contains(mathEl)) {
           e.preventDefault()
           revealMath(mathEl)
+          return
         }
+        // 只有胶囊没有正文时，点输入区空白处把光标放到最前面（胶囊之前），
+        // 不让它落在“引用文件”后面；点胶囊本身仍走原来的删除交互。
+        const el = elRef.current
+        if (!el) return
+        const target = e.target as HTMLElement
+        if (target !== el && target.tagName !== 'BR') return
+        const text = serializeIds(el).text.split(CHIP_MARK).join('')
+        if (text.length === 0) {
+          e.preventDefault()
+          caretAt(0)
+        }
+      }}
+      onFocus={() => {
+        const el = elRef.current
+        if (el?.dataset.empty === 'true') caretAt(0)
       }}
       onInput={() => {
         if (composingRef.current) return
-        emit()
+        const v = emit()
+        // 正文删空只剩引用胶囊时，把光标放回最前面（胶囊之前）
+        if (v.text.length === 0 && v.chips.length > 0) caretAt(0)
         formatMath()
       }}
       // 失焦时记住光标位置：拖文件回来后 restoreCaret 据此还原，光标不会跑到最前面

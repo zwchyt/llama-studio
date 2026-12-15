@@ -22,6 +22,7 @@ import { CHAT_WORKSPACE_ID } from '../../../../../shared/types'
 import type { AgentMode, AgentProject, AgentSession } from '../../../../../shared/types'
 import { sessionLastActive } from '../utils/session'
 import { rovingKeyNav } from '../utils/rovingKeyNav'
+import { useSidebarStore } from '../../../store/sidebarStore'
 
 // 槽位 id 抽到 slotId.ts：Sidebar.tsx（入口模块）也要用它，从这里取会把整条 markstream
 // 依赖链拉进入口。这里 re-export 只为兼容原有引用方。
@@ -173,6 +174,10 @@ export function AgentSessionSidebar({
       setActiveSessionId(sid)
     })
   }
+  // 收起态（60px 轨道）下列表只显示标题前 3 个字，不挂 title 提示；
+  // 悬浮展开 / 展开导航栏时恢复完整标题。
+  const compact = useSidebarStore(s => s.collapsed && !s.hoverExpanded)
+  const shortTitle = (t: string): string => (compact ? Array.from(t).slice(0, 3).join('') : t)
   // ── 视图本地状态：过滤词与行「⋯」菜单开合 ──
   // 只影响"渲染哪些行 / 菜单是否展开"，不触碰任何会话数据，故留在本组件，不上引到 hooks。
   // rowMenuId 存项目 id 或会话 id（全局唯一，两种行共用一套开合逻辑与同一个外点判定 ref）。
@@ -370,7 +375,7 @@ export function AgentSessionSidebar({
                   ) : (
                     <>
                       <MessageSquareIcon size={13} className="agent-code-chat-icon" />
-                      <span className="agent-code-session-title">{s.title}</span>
+                      <span className="agent-code-session-title">{shortTitle(s.title)}</span>
                       {ts && <span className="agent-code-session-time" {...tip(`最后活跃 ${new Date(ts).toLocaleString('zh-CN')}`)}>{relTimeLabel(ts, nowTick)}</span>}
                     </>
                   )}
@@ -528,7 +533,7 @@ export function AgentSessionSidebar({
                               />
                             ) : (
                               <>
-                                <span className="agent-code-session-title">{s.title}</span>
+                                <span className="agent-code-session-title">{shortTitle(s.title)}</span>
                                 {ts && <span className="agent-code-session-time" {...tip(`最后活跃 ${new Date(ts).toLocaleString('zh-CN')}`)}>{relTimeLabel(ts, nowTick)}</span>}
                               </>
                             )}

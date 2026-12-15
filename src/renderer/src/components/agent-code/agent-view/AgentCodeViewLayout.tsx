@@ -269,7 +269,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   }, [activeProject?.workspaceDir])
   useEffect(() => {
     // 面板模式固定 'preview'：'files' 会把左侧文件树一起拉出来，占掉右面板近一半宽度，
-    // 而正文引用要看的是文件内容本身。工具卡 / Git diff 仍走 openFileAtLine 的 'files'。
+    // 而正文引用 / 工具卡点文件都只想看文件内容本身；仅 Git diff 面板仍用 openFileAtLine 的 'files'。
     setFileLinkOpener((abs, line, endLine) => {
       if (line != null) void openPreviewAtLine(abs, line, endLine, 'preview')
       else void openPreview(abs, 'preview')
@@ -656,7 +656,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   }, [activeSession?.id, activeSession?.messages.length])
 
   // ── 右栏自动收起 / 自动恢复 ──
-  // 拖动窗口边框缩窄到「会话区下限（680）+ 右栏默认下限（360）」以下时自动收起右栏，
+  // 拖动窗口边框缩窄到「会话区下限（320）+ 右栏默认下限（360）」以下时自动收起右栏，
   // 把宽度整个让给会话区；再放大回来时自动恢复——但只恢复「被自动收起」的那一次。
   // 用户手动开/合后 autoCollapsedRef 会清零，后续开合完全听用户的。
   // 两个阈值留 40px 回差，避免在临界点反复开合。

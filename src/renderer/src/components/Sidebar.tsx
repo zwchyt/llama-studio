@@ -287,7 +287,7 @@ export default function Sidebar() {
   return (
     <div
       ref={wrapperRef}
-      className={`sidebar-wrapper${collapsed ? ' collapsed' : ''}${isCollapsed ? ' icon-only' : ''}${slotSettled ? ' slot-gone' : ''}${slotEntered ? ' slot-entered' : ''}${isHoverExpanded ? ' hover-expanded' : ''}`}
+      className={`sidebar-wrapper${collapsed ? ' collapsed' : ''}${isCollapsed ? ' icon-only' : ''}${slotEntered ? ' slot-entered' : ''}${isHoverExpanded ? ' hover-expanded' : ''}`}
     >
       <nav className="sidebar">
         {/* ── 导航区顶端留白 ──
@@ -300,8 +300,8 @@ export default function Sidebar() {
 
         {/* ── Agent Code 入口：名字固定「智能体」，图标跟随当前模式（聊天 / 编码）──
             紧贴下面那个会话槽放，让「入口 → 模式切换 → 会话列表」在视觉上连成一件事。
-            更要紧的是：收起态会话槽整块淡出（见 .icon-only .sidebar-agent-slot），
-            没有这一项就没法从导航栏进 Agent Code 了。
+            收起态会话槽仍保留在窄轨里（模式切换改为竖排图标、会话列表缩成迷你列表），
+            因此收起后也能直接切模式、切会话。
             激活判据用 isActiveItem（view 是 agent-code 且模式对得上）——modeItem 就是按
             当前模式挑的，所以它恒等于「正停在 Agent Code」。 */}
         <NavItem
@@ -337,6 +337,7 @@ export default function Sidebar() {
                   pressed={on}
                   onClick={() => openItem(item)}
                   onHover={() => preloadViewOnHover(item.key)}
+                  onTip={makeTipHandler(item.label)}
                 />
               )
             })}

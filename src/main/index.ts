@@ -55,7 +55,7 @@ function createWindow(): BrowserWindow {
   const mainWindow = new BrowserWindow({
     width: 1360,
     height: 960,
-    minWidth: 900,
+    minWidth: 520,
     minHeight: 600,
     show: false,
     frame: false,
@@ -187,7 +187,7 @@ app.whenReady().then(() => {
   ipcMain.handle('window-set-min-width', (e, width: number) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (!win || !Number.isFinite(width)) return
-    const minW = Math.max(900, Math.round(width))
+    const minW = Math.max(520, Math.round(width))
     const [, height] = win.getMinimumSize()
     win.setMinimumSize(minW, height)
     // 窗口当前比新下限还窄（如收起状态下缩窄窗口后再展开面板）：同步放大窗口，

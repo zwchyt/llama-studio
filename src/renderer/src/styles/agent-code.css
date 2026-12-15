@@ -824,6 +824,7 @@ html.is-panel-resizing .agent-think-body .table-node {
 /* ── 富文本输入框（contenteditable）：几何沿用 .chat-input，这里只补 contenteditable
    特有的换行/占位符，以及内联胶囊。textarea 换成它之后，胶囊才能长在文字中间。 ── */
 .chat-input-editor {
+  position: relative;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -831,26 +832,28 @@ html.is-panel-resizing .agent-think-body .table-node {
   cursor: text;
 }
 
-/* contenteditable 没有原生 placeholder：靠 data-empty 属性 + ::before 兜一个。
-   ::before 是行内首内容，空输入框聚焦后光标（offset 0）会画在它后面——
-   看起来「光标跑到提示文字『换行』两个字的右边」。聚焦且为空时不渲染提示，
-   光标独占行首；失焦后提示回来（提示本来就是给没在打字的人看的）。 */
+/* contenteditable 没有原生 placeholder：靠 data-empty + ::before 做视觉提示。
+   提示层必须绝对定位、脱离文本流：否则它作为行内首内容，会把光标推到提示文字后面。
+   现在光标始终在输入区最前面（offset 0），提示只是背景层，不参与编辑、不影响选区。 */
 .chat-input-editor[data-empty="true"]::before {
   content: attr(data-placeholder);
+  position: absolute;
+  left: 0;
+  /* 稍微上移，使提示文字的可见字形与空编辑器里光标的顶端对齐 */
+  top: 4px;
+  line-height: 1.5;
+  max-width: 100%;
   color: var(--text-muted);
   pointer-events: none;
-  /* 窄栏下提示文字不折行：单行超出改省略号。inline-block 保持行内不独占行，
-     聚焦时本伪元素 content:none，不参与编辑、不影响光标。 */
-  display: inline-block;
-  max-width: 100%;
-  vertical-align: bottom;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.chat-input-editor:focus[data-empty="true"]::before {
-  content: none;
+/* hero 空态输入区 padding 与普通输入区不同，提示文字跟着对齐 */
+.agent-code-chat.hero-input .chat-input-editor[data-empty="true"]::before {
+  left: 12px;
+  top: 6px;
 }
 
 /* 文件拖放悬停时的自定义插入指示线：系统"+复制"徽章是 OS 画的去不掉，
@@ -1875,31 +1878,10 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   container-name: agent-picker;
 }
 
-@container agent-picker (max-width: 300px) {
-  .agent-code-panel-picker {
-    padding: 18px 12px;
-    gap: 10px;
-  }
-
-  .agent-code-panel-picker-item {
-    padding: 12px;
-    gap: 8px;
-    font-size: 13.5px;
-  }
-}
+/* 留白与字号全程不变：跨断点只改次要元素的显隐，避免卡片边缘左右跳动。
+   名称本身可省略号截断，因此不必靠缩小留白来腾空间。 */
 
 @container agent-picker (max-width: 230px) {
-  .agent-code-panel-picker {
-    padding: 12px 8px;
-    gap: 8px;
-  }
-
-  .agent-code-panel-picker-item {
-    padding: 10px 8px;
-    gap: 6px;
-    font-size: 12.5px;
-  }
-
   /* 先收起快捷键与箭头：名称是必须保留的信息 */
   .agent-code-panel-picker-key,
   .agent-code-panel-picker-arrow {
@@ -2009,6 +1991,13 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   transition: flex-basis var(--agent-right-collapse-dur, 0.45s) ease, min-width var(--agent-right-collapse-dur, 0.45s) ease;
 }
 
+/* 纯选择界面：面板自身已把 min-width 降到 0（见 .picker-only），槽的下限也必须同步降到 0。
+   否则面板宽度缩到 360 以下时槽仍被 360+16 钉住，面板在槽里左对齐，右缘就会往左跑——
+   表现为往右拖手柄时右边框非预期地内缩。 */
+.agent-code-right-slot:has(> .agent-code-right-collapser.picker-only) {
+  min-width: 0;
+}
+
 /* 面板收起：槽位宽度同步归零（过渡由上面的 flex-basis transition 负责）。
    min-width 必须一起归零，否则上面那条下限会把槽钉住、面板滑不出去。 */
 .agent-code-right-slot:has(> .agent-code-right-collapser.collapsed) {
@@ -2097,7 +2086,7 @@ html.theme-dark .chat-inline-chip[data-kind="code"] .chat-inline-chip-icon {
   /* 下限由底部工具栏的固有宽度反推：内缩 54×2 + field/margin 留白 + 工具栏约 480px
      （图标×3 + 上下文徽章 + 模型按钮≥96 + 思考 + 档位 + 搜索 + 发送 + gap）。
      低于此宽度时搜索/发送等按钮会被挤出输入框边框（nowrap + flex-shrink:0 不允许收缩）。 */
-  min-width: 680px;
+  min-width: 320px;
   overflow: hidden;
   position: relative;
   background: var(--bg);
@@ -5149,13 +5138,6 @@ html.theme-dark .agent-ctx-monitor {
   box-shadow: var(--shadow-md);
 }
 
-/* 聚焦时保留浮起投影（默认的 focus-within 规则会把 box-shadow 整个换成聚焦环），
-   并把环换成靛蓝，与 hero 图标呼应 */
-.agent-code-chat.hero-input .chat-input-field:focus-within {
-  border-color: color-mix(in srgb, var(--hero-accent) 45%, var(--border-strong));
-  box-shadow: var(--shadow-md), 0 0 0 3px color-mix(in srgb, var(--hero-accent) 18%, transparent);
-}
-
 /* 建议项在输入框下方，宽度直接取内容区宽度（不再靠 padding 凑对齐） */
 .agent-code-chat.hero-input .agent-welcome-suggestions {
   align-self: center;
@@ -5504,6 +5486,16 @@ html.theme-dark .agent-ctx-monitor {
   flex: none;
 }
 
+/* 工具调用前缀词：与思考段「Think: Xs」标签同款橙色等宽风格 */
+.agent-tool-call-prefix {
+  flex-shrink: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--warm-accent);
+}
+
 /* 工具名固定宽：头部 flex 中不被压缩，压缩职责交给 path/preview 的 ellipsis */
 .agent-tool-call-name {
   flex-shrink: 0;
@@ -5816,10 +5808,17 @@ html.theme-dark .agent-ctx-monitor {
   color: var(--text-secondary);
 }
 
+/* 撤销按钮包裹层：推到头行最右，并向右补偿 4px（头部右内边距 10 - 列表右内边距 6），
+   让「撤销」与下方每行行尾的「审查」右缘对齐、正好位于其正上方 */
+.agent-file-changes-undo-wrap {
+  display: inline-flex;
+  margin-left: auto;
+  margin-right: -4px;
+}
+
 /* 头部右侧「撤销」：去框文字按钮，危险色；hover 红底反馈；
    无可用备份时置灰禁用（本次修改已全部撤销 / 已过新一轮对话后自动灰掉） */
 .agent-file-changes-undo {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -6228,7 +6227,7 @@ html.theme-dark .agent-ctx-monitor {
   padding: 4px 0 0;
 }
 
-/* 展开/收起动画裁剪层：与思考链 .agent-think-anim 同方案——无 padding/border，
+/* 展开/收起动画裁剪层：无 padding/border，
    仅做 max-height 像素过渡；像素值由组件按 scrollHeight 动态设置，
    展开完成后置 none 自适应后续高度（结果展开、实时输出增长）。 */
 .agent-tool-call-anim {
@@ -7162,12 +7161,15 @@ html.theme-dark .agent-code-preview-wrap.active {
   transform-origin: bottom left;
   display: flex;
   flex-direction: column;
-  /* 浮层三件套与「选择模型 / 思考程度」一致：实心底（见 app-background.css 的钉实名单）+ 描边 + 投影 */
-  background: var(--surface);
+  /* 与选择模型 / 网络搜索弹窗同一底色：--surface 略掺文字色、实心不透 */
+  background: color-mix(in srgb, var(--surface) 90%, var(--text) 10%);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
+  /* 容器查询上下文：面板被输入框挤窄时，头部搜索框 / 侧栏 / 网格列数跟着收 */
+  container-type: inline-size;
+  container-name: afp;
   animation: agentFilePickerIn 0.12s ease-out;
 }
 
@@ -7304,9 +7306,10 @@ html.theme-dark .agent-code-preview-wrap.active {
   outline: none;
 }
 
+/* 聚焦不画描边/高亮环：只靠底色区分字段即可 */
 .agent-file-picker-search:focus {
-  /* 聚焦改为主题色细环，不再靠加粗边框表达 */
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: none;
+  box-shadow: none;
 }
 
 .agent-file-picker-body {
@@ -7317,8 +7320,9 @@ html.theme-dark .agent-code-preview-wrap.active {
 }
 
 .agent-file-picker-attachments {
-  width: 140px;
-  min-width: 100px;
+  /* 随面板宽度收放：宽屏 140px，窄面板降到约 84px，把空间留给文件网格 */
+  width: clamp(84px, 25cqw, 140px);
+  min-width: 0;
   max-width: 200px;
   flex-shrink: 0;
   border-right: 1px solid var(--border);
@@ -7432,6 +7436,35 @@ html.theme-dark .agent-code-preview-wrap.active {
   gap: 2px;
 }
 
+/* 面板收窄时：网格从 3 列降到 2 列 / 1 列，头部搜索框让出宽度 */
+@container afp (max-width: 420px) {
+  .agent-file-picker-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@container afp (max-width: 300px) {
+  .agent-file-picker-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container afp (max-width: 360px) {
+  .agent-file-picker-search-area {
+    flex: 0 1 110px;
+    min-width: 0;
+  }
+
+  .agent-file-picker-search-wrap {
+    width: 100%;
+  }
+
+  .agent-file-picker-search {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
 .agent-file-picker-entry {
   display: flex;
   align-items: center;
@@ -7490,8 +7523,9 @@ html.theme-dark .agent-code-preview-wrap.active {
   max-height: 50vh;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  /* 与输入区的选择模型 / 网络搜索 / 思考弹窗同一底色：--surface 略掺一档文字色，实心不透 */
+  background: color-mix(in srgb, var(--surface) 90%, var(--text) 10%);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   animation: taskCardIn 0.15s ease-out;
@@ -7509,6 +7543,9 @@ html.theme-dark .agent-code-preview-wrap.active {
   --traj-system: #9ca3af;
   --traj-llm: #22d3ee;
   width: min(880px, calc(100vw - 48px));
+  /* 固定高度：首帧数据还没拉回来时也占满同样尺寸，避免条目到达后卡片从空态
+     突然长高（看起来像弹窗抖一下）；滚动交给内部台账区 */
+  height: 70vh;
   max-height: 70vh;
 }
 
@@ -8770,24 +8807,24 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
    配色完全由主题变量驱动（中性灰 + --accent），思考中状态用本文件私有关键帧
    agentThinkShimmer / agentPixelOn（不再使用 global.css 的紫色系关键帧）。 */
 
-/* 容器：思考链「去框平铺」——无边框/背景，一级标题只是一行状态文字，
-   内容靠左侧细竖线 + 缩进作为最小结构锚点（与工具块一致）；
+/* 容器：思考链「去框平铺」——无边框/背景，一级标题只是一行状态文字；
+   推理内容整体缩进一档并用左侧半包围胶囊标出范围，与最终输出形成层次；
    不自带外边距：消息体内块间距统一由 .chat-msg-body 的 gap 控制。
    （历史摘要气泡 HistorySummaryBubble 仍复用本类 + .agent-think-toggle。） */
 .agent-think {
   margin: 0;
   background: transparent;
   max-width: 100%;
-  /* 排除出浏览器的滚动锚点候选：链内二级标题块会自动收起（几千像素 → 一行），
+  /* 排除出浏览器的滚动锚点候选：链内折叠块手动收起（几千像素 → 一行）时，
      若容器被选为锚点，浏览器会每帧改 scrollTop 去"稳住"它，与 app 自己的滚动管理
      （scrollToBottom / 流式贴底 pin）抢同一个 scrollTop —— 表现就是收起瞬间的画面抖动。
      排除后锚点落到下面的正文气泡上：正文保持不动，链在它上方滑走。 */
   overflow-anchor: none;
 }
 
-/* 思考链容器：一级总标题 + 二级标题块（批）+ 链外过程正文，纵向排列、统一间距。
-   外层折叠由 .agent-think-anim（max-height 过渡）负责，状态类 thinking / stopped /
-   --streaming 挂在容器上，供头部流光与表格锁宽等规则取用。 */
+/* 思考链容器：一级总标题 + 链内时间线（思考段 / 工具卡 / 过程正文）平铺，
+   纵向排列、统一间距。外层整块由 .agent-think-anim 负责收起/展开；状态类
+   thinking / stopped / --streaming 挂在容器上，供头部流光与表格锁宽等规则取用。 */
 .agent-think-chain {
   display: flex;
   flex-direction: column;
@@ -8796,7 +8833,8 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
 
 /* 思考内容层：左侧「半包围胶囊」把推理内容包起来——上/左/下三边描边、右侧开口，
    只圆左侧两角，右上/右下各伸出一小段收口横线。比一条通栏竖线柔和，
-   且用两端收口明确标出推理块的起止：胶囊内 = 推理过程，胶囊外（主标题 / 最终输出）贴基准线。 */
+   且用两端收口明确标出推理块的起止：胶囊内 = 推理过程，胶囊外（主标题 / 最终输出）贴基准线。
+   思考段 / 工具卡 / 过程正文在胶囊内按时间线纵向排列、统一间距。 */
 .agent-think-content {
   position: relative;
   display: flex;
@@ -8804,6 +8842,7 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
   gap: 8px;
   margin-left: 4px;
   padding-left: 34px;
+  min-width: 0;
 }
 
 /* 胶囊主体：右侧不描边，只圆左侧两角 */
@@ -8836,13 +8875,13 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
 
 /* 末段归零：markstream 的段落外面还包着 .markstream-react / node-slot / node-content，
    `.chat-msg-markdown>*:last-child` 的归零只打到最外层包裹、打不到真正的末段 <p>，
-   于是每个正文块底部都白留一个 10px 段落边距——表现出来就是「N 次工具调用」上方多一截空白。
+   于是每个正文块底部都白留一个 10px 段落边距。
    这里把推理层内正文的末段底边距归零。 */
 .agent-think-content .chat-msg-markdown p:last-child {
   margin-bottom: 0;
 }
 
-/* 一级标题：思考链总标题（模型名 / 速度 / 思考时间）——点它收起/展开链内容。
+/* 一级标题：思考链总标题（模型名 / 速度 / 思考时间 / 统计徽标）——点它收起/展开整个层级块。
    按钮去框：整行可点，hover 用透明度反馈。 */
 .agent-think-head {
   display: flex;
@@ -8864,7 +8903,7 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
   opacity: .8;
 }
 
-/* 一级标题状态行：字号/字重明显高于次级标题（批头 11px 等宽），建立主次层级 */
+/* 一级标题状态行：字号/字重明显高于思考段折叠头（11px 等宽），建立主次层级 */
 .agent-think-head .agent-think-status {
   font-size: 13px;
   font-weight: 700;
@@ -9059,27 +9098,14 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
      换成标准 ease-in-out 后，揭示在整段时长里均匀推进，读起来才是「从上到下缓慢显现」。 */
   --think-collapse-dur: 0.5s;
   --think-collapse-ease: cubic-bezier(0.4, 0, 0.2, 1);
-  /* 内容层入场淡入时长：刻意短于高度过渡，让字先到位、高度再收尾 */
-  --think-fade-dur: 0.3s;
 }
 
-/* 内容层入场淡入。用 @keyframes 而不是 transition：内容层是随展开才挂载的，
-   挂载时就已经是终态，transition 找不到「起始态」，只有入场动画能在挂载时自动播放。 */
-@keyframes agentThinkReveal {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
+/* 外层层级块收起/展开裁剪层：max-height 像素过渡，像素值由组件按 scrollHeight 动态设置
+   （展开→内容高度，收起→0），过渡结束后展开态置 none 自适应后续高度。 */
 .agent-think-anim {
   max-height: 0;
   overflow: hidden;
   transition: max-height var(--think-collapse-dur, 0.5s) var(--think-collapse-ease, cubic-bezier(0.4, 0, 0.2, 1));
-  animation: agentThinkReveal var(--think-fade-dur, 0.3s) ease-out both;
 }
 
 /* 内容层：左侧细竖线 + 缩进替代原卡片分隔线（与工具块展开体一致），
@@ -9096,10 +9122,10 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
   min-width: 0;
 }
 
-/* ── 链内思考段独立折叠块（嵌套折叠）──
-   每个思考段一个可收起/展开子块：完成段默认收起（点击展开阅读），流式段自动展开、
-   结束后自动收起；折叠头沿用思考段时间标签的橙色等宽风格，流式段标签转次要色。
-   间距由外层容器（.agent-think-body 首元素 / .agent-think-item 10px）统一提供。 */
+/* ── 链内思考段折叠块 ──
+   完成段默认收起（一行标签，点击展开阅读），流式段自动展开、结束后自动收起；
+   折叠头沿用思考段时间标签的橙色等宽风格，流式段标签转次要色。
+   间距由外层 .agent-think-content 的 gap 统一提供。 */
 .agent-think-fold-head {
   display: inline-flex;
   align-items: center;
@@ -9126,20 +9152,15 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
   color: var(--text-secondary);
 }
 
-/* 折叠动画：与容器级 .agent-think-anim 同构的裁剪层 + 内容层分离方案，
-   时长/曲线同样取自 --think-collapse-dur / --think-collapse-ease，保证与外层一致 */
+/* 折叠动画：裁剪层 + 内容层分离方案，
+   时长/曲线取自 --think-collapse-dur / --think-collapse-ease */
 .agent-think-fold-anim {
   max-height: 0;
   overflow: hidden;
   transition: max-height var(--think-collapse-dur, 0.5s) var(--think-collapse-ease, cubic-bezier(0.4, 0, 0.2, 1));
 }
 
-/* 折叠体内容层：纵向高度上限（约 14 行）——单段思考过长（六七十行）不再撑长整条
-   思考链，超出部分在折叠体内滚动；流式时由组件贴底跟随最新内容。
-   注意不要加 overscroll-behavior: contain：overflow-y:auto 的元素无论内容是否溢出
-   都是滚动容器，contain 会把滚轮事件吞掉（内容不足 320px 时永远处于边界态，聊天区
-   完全滚不动；滚到边界时也无法继续滚动外层）。保持默认 auto，滚到边界后自然冒泡
-   到外层对话区继续滚动。 */
+/* 折叠体内容层：全平铺后不再限高内滚（预览截断与「查看完整思考」由 ThinkTextContent 控制）。 */
 .agent-think-fold-body {
   max-height: 320px;
   overflow-y: auto;
@@ -9150,18 +9171,6 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
   word-wrap: break-word;
   overflow-wrap: break-word;
   min-width: 0;
-}
-
-.agent-think-fold-body::-webkit-scrollbar {
-  width: 6px;
-}
-
-.agent-think-fold-body::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-}
-
-.agent-think-fold-body::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
 }
 
 /* 思考块 pending 占位（首 token 未到 / 模型加载上下文中）：三点跳动 + 等待文案 */
@@ -9266,67 +9275,7 @@ html.theme-dark .agent-code-view .chat-messages::-webkit-scrollbar-button:single
   color: var(--text);
 }
 
-/* ── 二级标题块：链内「批」（连续的思考 + 工具）折叠块 ─────────────────────
-   批头即二级标题，复用思考段折叠头的橙色等宽标签规格（.agent-think-fold-label /
-   .agent-think-grid），字号/字重明显低于一级标题（.agent-think-head），从属关系清晰；
-   批体复用 .agent-think-body 的左竖线缩进——表示「批内时间线」比二级标题再深一层。
-   批内条目原样复用 .agent-think-item（间距 10px），不新增条目级样式。 */
-.agent-think-batch {
-  /* 间距由 .agent-think-chain 的 gap 统一提供，自身不再带外边距 */
-  margin-top: 0;
-  min-width: 0;
-}
-
-.agent-think-batch-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  font-variant-numeric: tabular-nums;
-  color: var(--warm-accent);
-  user-select: none;
-  transition: opacity var(--transition);
-}
-
-.agent-think-batch-head:hover {
-  opacity: .8;
-}
-
-/* 折叠动画：与容器级 .agent-think-anim / 链内 .agent-think-fold-anim 同构的
-   裁剪层 + 内容层分离方案，时长与曲线同样取自 --think-collapse-dur / --think-collapse-ease */
-.agent-think-batch-anim {
-  max-height: 0;
-  overflow: hidden;
-  transition: max-height var(--think-collapse-dur, 0.5s) var(--think-collapse-ease, cubic-bezier(0.4, 0, 0.2, 1));
-}
-
-/* 批体内容层：左竖线缩进 + 缩进量，与 .agent-think-body 同款；条目间距由 .agent-think-item 提供。
-   线比外层胶囊更淡（1px / --border）：胶囊是推理块的外边界，批体线只是批内的次级缩进。 */
-.agent-think-batch-body {
-  margin-left: 6px;
-  border-left: 1px solid var(--border);
-  /* 顶部不再留 4px：首个条目的 margin-top 已经提供间距，两个叠起来会多出一截空白 */
-  padding: 0 0 2px 12px;
-  min-width: 0;
-}
-
-/* 思考链面板内的链元素（思考续段 / 工具卡组）：与思考文本及彼此之间显式留距。
-   卡片自身保持「去框平铺」风格，左竖线缩进与思考体/工具展开体对齐。 */
-.agent-think-item {
-  margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* 折叠/完成态头部「N 次工具调用」标识：提示思考块内收纳了可展开的工具内容 */
+/* 头部「N 次思考 / N 次工具调用」标识：提示思考块内收纳的思考段与工具内容规模 */
 .agent-think-tools-badge {
   display: inline-flex;
   align-items: center;
@@ -10004,10 +9953,23 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
   display: flex;
   align-items: center;
   gap: 2px;
-  /* 单行：宽度不够时由模型名收缩兜底（min-width 限制下按钮不会溢出工具栏）。
-     不能加 overflow:hidden——模型/思考/搜索的弹出菜单都是 absolute 定位在
-     工具栏内部，裁切会把弹窗整个剪掉。 */
+  /* 单行：模型名过长时只压缩模型锚点（名称省略号），右侧控件保持原宽，
+   工具栏右内边距 38px 为绝对定位的发送按钮留位，搜索与发送间距固定 */
   flex-wrap: nowrap !important;
+  overflow-x: clip;
+  overflow-y: visible;
+  padding-right: 38px;
+}
+
+/* 发送/停止按钮固定在工具栏右端；左侧内容通过 padding-right 预留位置，不再用渐变遮罩压住搜索按钮 */
+
+.agent-code-view .chat-input-send-slot {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
 }
 
 .agent-code-view .chat-input-tools>* {
@@ -10021,39 +9983,48 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
 .agent-code-view .chat-input-tools .chat-attach-anchor,
 .agent-code-view .chat-input-tools .chat-attach-btn,
 .agent-code-view .chat-input-tools .chat-mic-btn,
-.agent-code-view .chat-input-tools .chat-stop-btn,
-.agent-code-view .chat-input-tools .chat-send-btn,
+.agent-code-view .chat-input-send-slot .chat-stop-btn,
+.agent-code-view .chat-input-send-slot .chat-send-btn,
 .agent-code-view .chat-input-tools .agent-ctx-inline {
   width: auto;
   min-width: 0;
   flex-shrink: 0;
 }
 
-/* 停止发送按钮：沉稳深红实色 + 柔和投影，做出「危险动作」的分量与质感。
-   不用渐变、内高光、底部暗线等上下明暗手法，避免出现上下层次；
-   高级感来自单一色调的深度、干净描边与投影抬升。三阶类名压过 .btn-ghost 的透明底，浅色/深色通用。 */
-.agent-code-view .chat-input-tools .chat-stop-btn {
-  background: #c62828;
-  border-color: #a32020;
+/* 发送 / 停止：静态方形按钮，深灰而非纯黑；深色渐变边框与输入框背景融合，
+   同时用细描边和投影把按钮从背景里抬起来。箭头与停止方块始终保持白色。 */
+.agent-code-view .chat-input-send-slot .chat-send-btn,
+.agent-code-view .chat-input-send-slot .chat-stop-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--bg) 62%, #4a4f57);
+  border-radius: 8px;
   color: #fff;
-  box-shadow: 0 2px 8px rgba(166, 30, 28, .30), 0 1px 2px rgba(0, 0, 0, .10);
+  background: linear-gradient(145deg, #3b4048 0%, #23272d 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .08);
+  cursor: pointer;
+  transition: background .18s ease, box-shadow .18s ease, transform .12s ease;
 }
 
-.agent-code-view .chat-input-tools .chat-stop-btn:hover:not(:disabled) {
-  background: #d32f2f;
-  border-color: #b32424;
-  box-shadow: 0 4px 12px rgba(166, 30, 28, .36), 0 1px 3px rgba(0, 0, 0, .12);
+.agent-code-view .chat-input-send-slot .chat-send-btn:hover:not(:disabled),
+.agent-code-view .chat-input-send-slot .chat-stop-btn:hover:not(:disabled) {
+  background: linear-gradient(145deg, #474d56 0%, #2c3138 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .26), inset 0 1px 0 rgba(255, 255, 255, .12);
 }
 
-.agent-code-view .chat-input-tools .chat-stop-btn:active:not(:disabled) {
+.agent-code-view .chat-input-send-slot .chat-send-btn:active:not(:disabled),
+.agent-code-view .chat-input-send-slot .chat-stop-btn:active:not(:disabled) {
   transform: scale(.96);
-  background: #b71c1c;
-  box-shadow: 0 1px 3px rgba(166, 30, 28, .24);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .24);
 }
 
-/* 深色主题：红底在深背景上已足够醒目，描边改为极淡亮边，避免像亮圈 */
-.theme-dark .agent-code-view .chat-input-tools .chat-stop-btn {
-  border-color: rgba(255, 255, 255, .12);
+.agent-code-view .chat-input-send-slot .chat-send-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
 }
 
 /* 文本类控件可收缩：文字省略而不是溢出按钮框与相邻组件重叠 */
@@ -10075,10 +10046,10 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
   min-width: 0;
 }
 
-/* 模型按钮外层的弹层锚点：它是工具栏里唯一可收缩的元素（模型名变短出省略号）；
-   锚点自身不许缩、内部按钮不许缩，收缩全部由名称文字承担。 */
+/* 模型按钮外层的弹层锚点：工具栏里唯一可收缩的元素（模型名变长时只压缩它，
+   名称出省略号）；右侧思考 / 程度 / 搜索保持原宽，与发送按钮的间距固定不变。 */
 .chat-model-anchor {
-  flex-shrink: 0 !important;
+  flex-shrink: 9999 !important;
   min-width: 0;
 }
 
@@ -10102,16 +10073,24 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
 }
 
 /* 工具栏固定部件：除模型名容器外，所有子元素（图标/思考/搜索/分支等）
-   一律不缩小；模型名锚点保持可收缩（见上方 flex-shrink:0 处调整）。 */
+   一律不缩小；模型名锚点保持可收缩（见下方覆盖规则）。 */
 .agent-code-view .chat-input-tools>* {
   flex-shrink: 0 !important;
 }
 
-/* 唯一例外：模型名称锚点——窗口缩窄时只有它收缩，内部文字出省略号。
-   与内部按钮一致不设 min-width，宽度随内容自然贴合；挤压问题由会话区 680px 下限兜底。 */
+/* 模型名称锚点是工具栏里优先收缩的元素（权重 9999）：宽度不够时先压缩它，
+   名称走省略号；下限 42px 保住图标/内边距，避免按钮溢出锚点盖到后面的「思考」上。
+   只有模型压到下限仍放不下时，才轮到上下文胶囊让位。 */
 .agent-code-view .chat-input-tools .chat-model-anchor {
+  flex: 0 9999 auto !important;
+  min-width: 42px !important;
+  max-width: 220px;
+}
+
+.agent-code-view .chat-input-tools .chat-model-anchor > .chat-model-dropdown {
   flex: 0 1 auto !important;
   min-width: 0 !important;
+  overflow: hidden !important;
 }
 
 .chat-branch-trigger,
@@ -10318,11 +10297,17 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
    否则按钮的 margin 只作用在锚点内部，右侧控件组会整体回到左边。 */
 .agent-code-view .chat-input-tools .chat-ctx-anchor {
   margin-left: auto;
-  flex: 0 0 auto !important;
+  /* 二级收缩：模型名已经压到 42px 下限后仍放不下时，由上下文胶囊让出宽度，
+     保证右侧思考/程度/搜索与发送按钮的间距不被挤掉。
+     下限 20px = 胶囊左右内边距，避免按钮盒子溢出锚点压到右侧模型按钮上 */
+  flex: 0 1 auto !important;
+  min-width: 20px !important;
 }
 
 .agent-code-view .chat-input-tools .chat-ctx-anchor .agent-ctx-inline {
   margin-left: 0;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
 }
 
 /* 模型下拉与思考程度控件视觉对齐：透明底 + 细边框，hover 用 --bg 提亮，靠右由 margin-left:auto 驱动 */
@@ -10354,48 +10339,26 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
   max-width: 96px;
 }
 
-/* 思考开关：一键开/关思考模式，与右侧「思考程度」共用同一个档位状态 */
-.agent-code-view .chat-input-tools .chat-think-toggle {
+/* 思考开关：与右侧「思考程度」同款弹窗触发器，多一个开/关状态字与下拉箭头。
+   与旁边按钮保持一致：默认、开启、菜单展开都不做高亮，只有 hover 反馈；开/关由状态字体现。 */
+.agent-code-view .chat-input-tools .chat-think-menu-anchor {
+  max-width: none;
+}
+
+.agent-code-view .chat-input-tools .chat-think-toggle-trigger {
   flex: none;
-  display: flex;
-  align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 8px;
-  font-size: 11px;
-  font-family: inherit;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  cursor: pointer;
   white-space: nowrap;
 }
 
-.agent-code-view .chat-input-tools .chat-think-toggle svg {
+.agent-code-view .chat-input-tools .chat-think-toggle-trigger svg {
   display: block;
   flex: none;
 }
 
-.agent-code-view .chat-input-tools .chat-think-toggle:hover:not(:disabled) {
-  background: var(--bg);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.agent-code-view .chat-input-tools .chat-think-toggle.on {
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-}
-
-.agent-code-view .chat-input-tools .chat-think-toggle.on:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-.agent-code-view .chat-input-tools .chat-think-toggle:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.agent-code-view .chat-input-tools .chat-think-toggle-label,
+.agent-code-view .chat-input-tools .chat-think-toggle-state {
+  flex: none;
 }
 
 .agent-code-view .chat-input-tools .chat-think-level-trigger {
@@ -11055,12 +11018,16 @@ html.theme-dark .user-msg-lightbox {
   color: var(--text);
 }
 
+/* 选中态与思考程度菜单一致：accent 低透明度染色 + 内描边 + 正常文字色，
+   不用实心 --accent（浅色主题下是近黑，会砸出一块黑板）。 */
 .agent-code-view .chat-input-tools .chat-search-item.active {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--text);
+  font-weight: 500;
 }
 
-.agent-code-view .chat-input-tools .chat-send-btn.btn {
+.agent-code-view .chat-input-send-slot .chat-send-btn.btn {
   margin-left: 2px;
 }
 
@@ -11122,15 +11089,6 @@ html.theme-dark .user-msg-lightbox {
   background: var(--bg);
   border-color: var(--border-strong);
   color: var(--text);
-}
-
-.agent-code-view .chat-input-field:hover:not(:focus-within) {
-  border-color: var(--text-muted);
-}
-
-.agent-code-view .chat-input-field:focus-within {
-  border-color: var(--border-strong);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 /* 拖拽落点反馈：整块输入区都接收文件（见 AgentInputArea 的 onDragOver），
@@ -14138,11 +14096,14 @@ html.theme-dark .user-msg-lightbox {
 .agent-ws-list {
   list-style: none;
   margin: 0 0 0 5px;
-  padding: 0 0 2px 10px;
+  padding: 0 4px 2px 10px;
   border-left: 2px solid #d5d5d5;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 搜索结果再多也不把思考链里的工具卡完全撑开：限高 + 内部滚动 */
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 .agent-ws-site {
@@ -14293,6 +14254,13 @@ html.theme-dark .user-msg-lightbox {
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4lh), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4lh), transparent);
+}
+
+/* 展开全文后同样限高内滚：否则抓取到的整页正文会把思考链里的工具卡完全撑开 */
+.agent-fw-body:not(.is-clipped) {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .agent-fw-p {
@@ -14803,6 +14771,14 @@ html.theme-dark {
 
 .agent-tool-section:last-child {
   margin-bottom: 0;
+}
+
+/* 匹配结果（Glob / Grep）区域限高 + 内部滚动：结果再多也不把思考链里的工具卡完全撑开，
+   高度与工具结果区（.agent-tool-result-pre 等）保持同一档 360px */
+.agent-tool-section:has(> .agent-tool-paths) {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .agent-tool-section-head {

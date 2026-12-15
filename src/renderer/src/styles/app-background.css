@@ -200,6 +200,8 @@ html:not(.theme-dark) .app.has-bg :is(.agent-code-chat-item,
   .ctxp--compact,
   /* Agent Code 的菜单 / 浮层 / 气泡 / 悬浮按钮 */
   .agent-code-tools-menu, .agent-code-proj-menu, .agent-file-picker,
+  /* 顶栏功能按钮弹窗（提示词 / 知识库 / 压缩历史 / 轨迹 / 待办）：与输入区弹窗一致保持实心 */
+  .agent-task-card,
   .agent-sel-popover, .agent-msg-search,
   .agent-chat-rail-preview,
   .agent-ref-chip-tip, .chat-input-fold-chip-tip,

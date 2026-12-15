@@ -21,8 +21,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Brain, Eye, Globe, Image as ImageIcon, Search, SearchX, Wrench } from 'lucide-react'
-import { CheckIcon, ChevronDownIcon, CircleStopIcon, FileTextIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, MicIcon, PlayIcon, PlusIcon, RefreshCwIcon, SendIcon, ServerIcon, TrashIcon, XIcon, AudioLinesIcon } from '@animateicons/react/lucide'
+import { AlertCircle, ArrowUp, Brain, Eye, Globe, Image as ImageIcon, Search, SearchX, Square, Wrench } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, CircleStopIcon, FileTextIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, MicIcon, PlayIcon, PlusIcon, RefreshCwIcon, ServerIcon, TrashIcon, XIcon, AudioLinesIcon } from '@animateicons/react/lucide'
 import { ThinkingOrb, type OrbState } from 'thinking-orbs'
 import AgentFilePicker from '../../AgentFilePicker'
 import AgentContextPanel from '../../AgentContextPanel'
@@ -422,7 +422,7 @@ export function AgentInputArea({
   useEffect(() => {
     if (plainChat) setFilePickerOpen(false)
   }, [plainChat, setFilePickerOpen])
-  // ── 思考开关（输入框里那个一键 on/off）──
+  // ── 思考开关（输入框里的弹窗式开/关切换）──
   // 和右边的「思考程度」共用同一个档位状态：关 = off，开 = 回到上次的非 off 档（默认 medium）。
   // 本地模型（llama.cpp）现在会把档位翻译成 chat_template_kwargs.enable_thinking（见主进程注册），
   // 所以这里的开关是真正落到请求体上的，不是只改 UI。
@@ -443,7 +443,13 @@ export function AgentInputArea({
       if (res?.level && res.level !== level) setThinkingLevel(res.level)
     } catch { /* 非致命：档位下一轮才用，失败不挡发送 */ }
   }
-  const toggleThink = () => { void applyThinkLevel(thinkOn ? 'off' : lastThinkLevelRef.current) }
+  // 「思考」也改成弹窗切换：点开选「开启 / 关闭」，不再直接点击就高亮切换。
+  const [thinkMenuOpen, setThinkMenuOpen] = useState(false)
+  const thinkMenuRef = useRef<HTMLDivElement>(null)
+  const thinkBtnRef = useRef<HTMLButtonElement>(null)
+  usePopoverDismiss(thinkMenuOpen, setThinkMenuOpen, thinkBtnRef, undefined, thinkMenuRef)
+  // 发送中（loading）触发器会被禁用，菜单若还开着就成了可点的「后门」，随 loading 收起
+  useEffect(() => { if (loading) setThinkMenuOpen(false) }, [loading])
   // 模型下拉左栏当前选中的来源（分组标题）。面板每次打开重置为「运行中模型所在来源」，
   // 否则第一组；shownModelGroup 用派生值兜底——来源集合变化（端点增删）后旧选中项失效
   // 会自动落到第一组，不会出现右栏空白。
@@ -453,7 +459,7 @@ export function AgentInputArea({
   // 440px 面板向左展开会被 .agent-code-chat 的 overflow:hidden 裁掉左栏。
   // 打开时按「弹窗中心 = 会话区中心」重写 right：以锚点右缘为基准，
   // 需要把弹窗右缘移到 chatCX + W/2，故 right = anchorRight - (chatCX + W/2)。
-  // 正数右移、负数左移；会话区有 680px 下限，居中后左右都留得下。
+  // 正数右移、负数左移；会话区下限已降到 320px，窄窗下由 useChatTipClamp 再收边。
   const centerModelPicker = useCallback(() => {
     const picker = modelPickerRef.current
     const anchor = modelBtnRef.current?.parentElement
@@ -993,20 +999,48 @@ export function AgentInputArea({
                 </div>
               )}
             </div>
-            {/* 思考开关：一键开/关，与右边的「思考程度」共用同一个档位状态。
+            {/* 思考开关：改为与「思考程度」同款弹窗切换，点开选开启/关闭。
                 关 → off，开 → 回到上次的非 off 档。主进程按模型能力 clamp 后回填。 */}
-            <button
-              type="button"
-              className={`chat-think-toggle${thinkOn ? ' on' : ''}`}
-              aria-pressed={thinkOn}
-              aria-label={thinkOn ? '关闭思考模式' : '开启思考模式'}
-              disabled={loading}
-              onClick={toggleThink}
-              {...tip(thinkOn ? '思考已开 · 点击关闭' : '思考已关 · 点击开启')}
-            >
-              <Brain size={13} />
-              <span>思考</span>
-            </button>
+            <div ref={thinkMenuRef} className={`chat-think-level chat-think-menu-anchor${thinkMenuOpen ? ' open' : ''}`}>
+              <button
+                ref={thinkBtnRef}
+                type="button"
+                className="chat-think-level-trigger chat-think-toggle-trigger"
+                disabled={loading}
+                aria-haspopup="listbox"
+                aria-expanded={thinkMenuOpen}
+                aria-label={`思考开关：${thinkOn ? '已开启' : '已关闭'}`}
+                onClick={() => setThinkMenuOpen(v => !v)}
+                {...tip(thinkOn ? '思考已开 · 点击切换' : '思考已关 · 点击切换')}
+              >
+                <Brain size={13} />
+                <span className="chat-think-toggle-label">思考</span>
+                <span className="chat-think-toggle-state">{thinkOn ? '开' : '关'}</span>
+                <ChevronDownIcon size={11} />
+              </button>
+              {thinkMenuOpen && (
+                <ul className="chat-think-level-menu" role="listbox" aria-label="思考开关">
+                  <li
+                    className={`chat-think-level-item${thinkOn ? ' active' : ''}`}
+                    role="option"
+                    aria-selected={thinkOn}
+                    data-row
+                    tabIndex={0}
+                    onKeyDown={rovingKeyNav}
+                    onClick={() => { setThinkMenuOpen(false); void applyThinkLevel(lastThinkLevelRef.current) }}
+                  >开启思考</li>
+                  <li
+                    className={`chat-think-level-item${!thinkOn ? ' active' : ''}`}
+                    role="option"
+                    aria-selected={!thinkOn}
+                    data-row
+                    tabIndex={0}
+                    onKeyDown={rovingKeyNav}
+                    onClick={() => { setThinkMenuOpen(false); void applyThinkLevel('off') }}
+                  >关闭思考</li>
+                </ul>
+              )}
+            </div>
             {/* 思考程度：两种模式都显示。聊天模式后台本就每次发送都下发思考程度
                 （useAgentLoop 里 setThinkingLevel 不分模式），这里放开 UI 让它可见可控；
                 模型不支持思考时主进程/SDK 自动 clamp，与编码模式行为一致。 */}
@@ -1106,10 +1140,18 @@ export function AgentInputArea({
                 )}
               </div>
             )}
+          </div>
+          {/* 发送/停止按钮独立成层，固定在输入框右下角：不被工具栏的横向裁切影响，
+              窄窗时始终可见并盖在其他控件之上。 */}
+          <div className="chat-input-send-slot">
             {loading ? (
-              <AniIconButton className="btn btn-ghost chat-stop-btn" icon={CircleStopIcon} size={16} onClick={handleStop} title="停止" />
+              <button type="button" className="chat-stop-btn" onClick={handleStop} title="停止" aria-label="停止生成">
+                <Square size={13} strokeWidth={0} fill="currentColor" />
+              </button>
             ) : (
-              <AniIconButton className="btn btn-primary chat-send-btn" icon={SendIcon} size={16} onClick={() => handleSend()} disabled={sendDisabled} title={sendTitle} />
+              <button type="button" className="chat-send-btn" onClick={() => handleSend()} disabled={sendDisabled} title={sendTitle} aria-label="发送">
+                <ArrowUp size={18} strokeWidth={2.4} />
+              </button>
             )}
           </div>
         </div>

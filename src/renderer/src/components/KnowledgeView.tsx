@@ -799,7 +799,6 @@ export default function KnowledgeView() {
             onKeyDown={e => { if (e.key === 'Enter' && !searching) void handleSearch() }}
             placeholder="检索分块内容、术语、标识符…"
           />
-          <kbd>⌘K</kbd>
           <button
             className="kd-search-go"
             type="button"
