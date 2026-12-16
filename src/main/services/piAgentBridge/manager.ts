@@ -290,10 +290,30 @@ export class PiAgentManager {
       }
       opts.onEvent(opts.sessionId, event)
     })
+    // Provider 流事件观测：Strata 等非 llama-server 引擎没有 /metrics 可轮询，
+    // 生成速度随 SSE chunk 的 timings.predicted_per_second 返回。若引擎只在末帧带
+    // timings，流式期间先用输出字符数估算实时速度，末帧到达后用引擎实测值覆盖。
+    const est = { start: 0, ascii: 0, cjk: 0, lastEmit: 0, gotTimings: false }
+    const emitProviderMetrics = (m: Record<string, number>): void => {
+      try {
+        opts.onEvent(opts.sessionId, { type: 'provider_metrics', ...m } as unknown as AgentSessionEvent)
+      } catch { /* 旁路观测失败不影响请求 */ }
+    }
+    const countDelta = (s: unknown): void => {
+      if (typeof s !== 'string' || !s) return
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i)
+        if (c < 0x80) est.ascii++
+        else if (c >= 0x4e00 && c <= 0x9fff) est.cjk++
+        else est.ascii += 0.5
+      }
+    }
     // 轨迹台账（阶段 2）：LLM 请求快照 —— 包装而非覆盖 Agent.onPayload，
     // 保留 pi 内部可能已注册的钩子；每次发往模型的完整请求体被瘦身后落盘。
     const prevOnPayload = bridge.session.agent.onPayload
     bridge.session.agent.onPayload = (payload, model) => {
+      // 每次 LLM 请求重置流式估算状态（一轮 agent 可能连打多次模型）
+      est.start = 0; est.ascii = 0; est.cjk = 0; est.lastEmit = 0; est.gotTimings = false
       try {
         if (payload && typeof payload === 'object') {
           appendLlmRequest(opts.sessionId, summarizeLlmRequest(payload))
@@ -305,6 +325,55 @@ export class PiAgentManager {
         /* 快照失败静默：旁路观测不影响请求 */
       }
       return prevOnPayload?.(payload, model)
+    }
+    const prevStreamEvent = bridge.session.agent.onProviderStreamEvent
+    bridge.session.agent.onProviderStreamEvent = async (data, model) => {
+      try {
+        const chunk = data as {
+          timings?: Record<string, unknown>
+          choices?: Array<{ delta?: Record<string, unknown>; finish_reason?: string | null }>
+        }
+        const now = Date.now()
+        const finished = chunk?.choices?.some(c => !!c.finish_reason) ?? false
+        const t = chunk?.timings
+        if (t && typeof t === 'object') {
+          const out: Record<string, number> = {}
+          const tps = Number(t.predicted_per_second)
+          const pps = Number(t.prompt_per_second)
+          const predN = Number(t.predicted_n)
+          const promptN = Number(t.prompt_n)
+          if (Number.isFinite(tps) && tps > 0) out.decodeTokS = tps
+          if (Number.isFinite(pps) && pps > 0) out.prefillTokS = pps
+          if (Number.isFinite(predN) && predN >= 0) out.nDecoded = Math.floor(predN)
+          if (Number.isFinite(promptN) && promptN >= 0) out.nPromptTokens = Math.floor(promptN)
+          // 引擎实测值必须送达：末帧 / 首次到达时无条件发，中间帧才做节流。
+          // 只有拿到真正的 decode 速度才停掉字符数估算，避免估算值盖掉引擎实测。
+          if (Object.keys(out).length && (finished || !est.gotTimings || now - est.lastEmit >= 150)) {
+            if (typeof out.decodeTokS === 'number') est.gotTimings = true
+            est.lastEmit = now
+            emitProviderMetrics(out)
+          }
+        }
+        const delta = chunk?.choices?.[0]?.delta
+        if (delta) {
+          countDelta(delta.content)
+          countDelta(delta.reasoning_content)
+          countDelta(delta.reasoning)
+          countDelta(delta.reasoning_text)
+          if (!est.start && (est.ascii || est.cjk)) est.start = now
+          // 引擎末帧才给 timings 时，流式期间用字符数估算 t/s；实测值到达后停估。
+          // 仅远程端点需要：本机 llama-server 已有 /metrics 轮询提供准确速率。
+          if (opts.endpoint && !est.gotTimings && est.start && now - est.lastEmit >= 250) {
+            const elapsed = (now - est.start) / 1000
+            const tokens = Math.ceil(est.ascii * 0.3 + est.cjk * 1.6)
+            if (elapsed > 0.3 && tokens > 0) {
+              est.lastEmit = now
+              emitProviderMetrics({ decodeTokS: tokens / elapsed })
+            }
+          }
+        }
+      } catch { /* 观测失败不影响推理 */ }
+      return prevStreamEvent?.(data, model)
     }
     this.bridges.set(opts.sessionId, bridge)
     // 会话创建头信息（轨迹台账元数据：复现问题时的环境上下文）

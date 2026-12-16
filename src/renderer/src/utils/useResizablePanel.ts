@@ -87,6 +87,10 @@ export type ResizablePanelOptions = {
   getInitial?: () => number
   // 拖拽开始时计算动态最小宽度（如终端模式：滑到顶栏文件路径工具栏左缘即停）
   getMin?: () => number
+  /** 拖拽开始时的实际可见宽度（面板可能被 max-width / min-width 封顶，与 CSS 变量不等） */
+  getActualWidth?: () => number | undefined
+  /** 拖拽开始时的动态最大宽度（当前布局真正能容纳的宽度，避免 CSS 变量越过视觉上限） */
+  getMax?: () => number | undefined
   // 拖拽结束提交最终宽度（如右侧面板的 localStorage 持久化）
   onCommit?: (width: number) => void
 }
@@ -110,7 +114,7 @@ export function useResizablePanel(opts: ResizablePanelOptions) {
   const optsRef = useRef(opts)
   optsRef.current = opts
 
-  const dragRef = useRef<{ startX: number; startW: number } | null>(null)
+  const dragRef = useRef<{ lastX: number; lastW: number; minW: number; maxW: number } | null>(null)
   const lastClientXRef = useRef(0)
   const rafRef = useRef<number | null>(null)
   // 当前拖拽的监听器引用，供卸载安全网移除
@@ -142,11 +146,19 @@ export function useResizablePanel(opts: ResizablePanelOptions) {
     // 指针捕获：即使鼠标移入 iframe/预览区也强制派发 pointerup，杜绝状态残留
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId) } catch {}
 
-    // 本次拖拽的最小宽度：getMin 返回动态下限（不提供则用静态 min）
+    // 本次拖拽的动态上下限。面板可能被 min-width / max-width 封顶，CSS 变量与真实可见
+    // 宽度不一定相等：起点取实际可见宽度、上限取当前布局真正能容纳的宽度，
+    // 否则越过上限后继续移动指针会累积一段「看不见的宽度」，下次拖动要先走完它才跟手。
     const minW = optsRef.current.getMin?.() ?? min
+    const measuredMax = optsRef.current.getMax?.()
+    const maxW = Math.max(minW, Math.min(max, measuredMax ?? max))
+    const measuredStart = optsRef.current.getActualWidth?.() ?? width
+    const startW = snap(Math.max(minW, Math.min(maxW, measuredStart)))
 
     lastClientXRef.current = e.clientX
-    dragRef.current = { startX: e.clientX, startW: width }
+    dragRef.current = { lastX: e.clientX, lastW: startW, minW, maxW }
+    // 起点立即对齐可见宽度（历史 localStorage 可能存着超出当前布局上限的值）
+    applyWidth(startW)
 
     // 钉住图形：拖拽全程不让它们跟着宽度重排（见 pinFigures 的说明）
     if (releaseTimerRef.current !== null) {
@@ -172,9 +184,9 @@ export function useResizablePanel(opts: ResizablePanelOptions) {
 
     const finish = (commit: boolean) => {
       const d = dragRef.current
-      const finalW = commit && d
-        ? snap(Math.max(minW, Math.min(max, d.startW + direction * (lastClientXRef.current - d.startX))))
-        : null
+      // 用最后一次实际应用的宽度收尾：越过上下限后多走的指针距离不累积，
+      // 松手时提交的就是面板真实停住的位置。
+      const finalW = commit && d ? d.lastW : null
       dragRef.current = null
       // 正常松手：延迟撤（等 recharts 重排完）；异常结束（指针丢了）立刻撤
       if (commit) releasePinsLater()
@@ -203,11 +215,14 @@ export function useResizablePanel(opts: ResizablePanelOptions) {
       if (!d) return
       // 兜底：松开左键（pointerup 丢失防护）→ 结束拖拽并解绑
       if (!(e.buttons & 1)) { finish(false); return }
+      // 增量计算：每次只从「上一次真正生效的宽度」推进。指针越过上限后继续走，
+      // d.lastW 停在边界不再累积；往回移动时立刻生效，不会出现手柄脱锚的死区。
+      const dx = e.clientX - d.lastX
+      const next = d.lastW + direction * dx
+      const clamped = snap(Math.max(d.minW, Math.min(d.maxW, next)))
+      d.lastX = e.clientX
+      d.lastW = clamped
       lastClientXRef.current = e.clientX
-      const dx = e.clientX - d.startX
-      const next = direction === 1 ? d.startW + dx : d.startW - dx
-      // 动态下限在拖拽过程中同样生效（applyWidth 内的静态 clamp 不感知 minW）
-      const clamped = snap(Math.max(minW, Math.min(max, next)))
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
       rafRef.current = requestAnimationFrame(() => applyWidth(clamped))
     }

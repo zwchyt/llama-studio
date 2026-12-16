@@ -16,6 +16,14 @@ export type WorkspaceEvent =
   | { type: 'tool_exec_end'; id: string; name: string; resultText: string; isError: boolean; backupId?: string; tasks?: unknown[] }
   | { type: 'turn_start'; turnIndex: number }
   | { type: 'turn_end'; turnIndex: number; promptTokens: number; completionTokens: number }
+  /** 引擎响应内携带的实测指标（Strata 的 timings）及流式期间的实测估算值 */
+  | {
+    type: 'provider_metrics'
+    decodeTokS?: number
+    prefillTokS?: number
+    nDecoded?: number
+    nPromptTokens?: number
+  }
   | { type: 'run_end' }
   /** pi 原生压缩开始（compaction_start）。手动与自动（threshold / overflow）都会发，
       原先适配层只转发了 end，start 落在 default 被丢掉 —— 自动压缩因此全程静默。

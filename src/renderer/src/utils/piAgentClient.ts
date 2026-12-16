@@ -38,6 +38,8 @@ export interface PiAgentCallbacks {
   onTurnEnd?: (info: { turnIndex: number; promptTokens: number; completionTokens: number; durationMs: number }) => void
   /** 一轮 agent 运行结束（agent_end / agent_settled） */
   onEnd?: () => void
+  /** 引擎响应内的实测/估算指标（decode tok/s 等），用于刷新消息头部徽标 */
+  onProviderMetrics?: (m: { decodeTokS?: number; prefillTokS?: number; nDecoded?: number; nPromptTokens?: number }) => void
   /** 队列变化（steer/followUp）：可用于在 UI 显示待执行指令计数 */
   onQueueUpdate?: (steering: string[], followUp: string[]) => void
   /** pi 原生压缩开始（手动 / 自动都发）：置位「压缩中」提示。reason: manual / threshold / overflow */
@@ -115,6 +117,14 @@ class ClientSink implements WorkspaceEventSink {
       }
       case 'run_end':
         this.cb.onEnd?.()
+        return
+      case 'provider_metrics':
+        this.cb.onProviderMetrics?.({
+          ...(e.decodeTokS !== undefined ? { decodeTokS: e.decodeTokS } : {}),
+          ...(e.prefillTokS !== undefined ? { prefillTokS: e.prefillTokS } : {}),
+          ...(e.nDecoded !== undefined ? { nDecoded: e.nDecoded } : {}),
+          ...(e.nPromptTokens !== undefined ? { nPromptTokens: e.nPromptTokens } : {})
+        })
         return
       case 'compaction_start':
         this.cb.onCompactionStart?.({ reason: e.reason })

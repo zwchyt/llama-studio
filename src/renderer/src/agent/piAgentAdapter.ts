@@ -134,6 +134,15 @@ export class PiEventAdapter {
       })
       return
     }
+    case 'provider_metrics': {
+      const out: { type: 'provider_metrics'; decodeTokS?: number; prefillTokS?: number; nDecoded?: number; nPromptTokens?: number } = { type: 'provider_metrics' }
+      for (const key of ['decodeTokS', 'prefillTokS', 'nDecoded', 'nPromptTokens'] as const) {
+        const v = ev[key]
+        if (typeof v === 'number' && Number.isFinite(v)) out[key] = v
+      }
+      sink.emit(out)
+      return
+    }
     case 'agent_end':
     case 'agent_settled': {
       // 兜底：整轮结束强制闭合思考并输出缓冲正文（无论 thinking_end 是否到达）

@@ -74,7 +74,7 @@ function expandChips(text: string, chips: RichChip[]): { text: string; ranges: N
   })
   return { text: out, ranges }
 }
-import type { AgentMessage, AgentSession, AgentTask, Attachment, CardState, ThinkingLevel, TodoUpdate } from '../../../../../shared/types'
+import type { AgentMessage, AgentSession, AgentTask, Attachment, CardState, ModelMetrics, ThinkingLevel, TodoUpdate } from '../../../../../shared/types'
 import { projectMode } from '../../../../../shared/types'
 import { remoteOfCard } from '../../../utils/endpoint'
 import type { useAgentInput } from './useAgentInput'
@@ -762,6 +762,22 @@ export function useAgentLoop({
         else setTimeout(applyDone, MIN_EXEC_DISPLAY_MS - elapsed)
       },
       onTurnEnd: () => { /* pi 事件不携带需要落地的字段，无需额外处理 */ },
+      // 外部引擎（Strata）没有 /slots + /metrics 轮询通道：速度/token 数从响应 chunk 的
+      // timings 直接送到这里，写进 modelMetrics 后消息头部 StreamingBadge 实时刷新。
+      onProviderMetrics: (m) => {
+        if (!tidNow) return
+        const existing = useStore.getState().modelMetrics[tidNow]
+        const partial: Partial<ModelMetrics> = {}
+        if (typeof m.decodeTokS === 'number' && m.decodeTokS > 0) {
+          const hist = Array.isArray(existing?.decodeTokS) ? existing!.decodeTokS : []
+          partial.decodeTokS = [...hist, m.decodeTokS].slice(-80)
+          lastRateRef.current = m.decodeTokS
+        }
+        if (typeof m.prefillTokS === 'number' && m.prefillTokS > 0) partial.prefillTokS = m.prefillTokS
+        if (typeof m.nDecoded === 'number' && m.nDecoded > 0) partial.nDecoded = m.nDecoded
+        if (typeof m.nPromptTokens === 'number' && m.nPromptTokens > 0) partial.nPromptTokens = m.nPromptTokens
+        if (Object.keys(partial).length > 0) useStore.getState().updateModelMetric(tidNow, partial)
+      },
       onEnd: () => {
         // 兜底撤掉「压缩中」提示：正常情况下由 compaction_end 清除，但会话中途被销毁时
         // 那条事件可能永远不来，标志会卡在 true、提示条一直挂着。

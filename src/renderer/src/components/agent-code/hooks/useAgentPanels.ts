@@ -157,6 +157,24 @@ export function useAgentPanels({ rightPanelMode }: {
       }
       return floor(tabsMin > 0 ? Math.max(tabsMin, RIGHT_MIN) : RIGHT_MIN)
     },
+    // 起点用面板真实可见宽度；CSS 变量可能已被 max-width 封顶而停在更大的值，
+    // 直接用它会让拖动起点与手柄脱锚（越过上限后出现一段拖不动的死区）。
+    getActualWidth: () => {
+      const panel = document.querySelector('.agent-code-right-collapser') as HTMLElement | null
+      const w = panel?.getBoundingClientRect().width ?? 0
+      return w > 0 ? w : undefined
+    },
+    // 当前窗口真正放得下的最大面板宽度：body 宽度 − 侧栏 − 聊天区硬下限 − 面板 16px 外边距。
+    // 上限也要与可见宽度同口径，否则 CSS 变量会越过 max-width 继续增长，形成死区。
+    getMax: () => {
+      const body = document.querySelector('.agent-code-body') as HTMLElement | null
+      const chat = document.querySelector('.agent-code-chat') as HTMLElement | null
+      const sidebar = document.querySelector('.agent-code-sidebar-slot') as HTMLElement | null
+      if (!body || !chat) return undefined
+      const chatMin = parseFloat(getComputedStyle(chat).minWidth) || 320
+      const sidebarW = sidebar?.getBoundingClientRect().width ?? 0
+      return Math.floor(body.clientWidth - sidebarW - chatMin - 16)
+    },
     getInitial: () => {
       try {
         const v = Number(window.localStorage.getItem('agent-right-width') || '')

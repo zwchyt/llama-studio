@@ -5681,6 +5681,8 @@ export function registerIpcHandlers(): void {
       let lastUsage: { promptTokens: number; completionTokens: number } | null = null
       let lastFinishReason: string | undefined
       let endMetricsPromise: Promise<{ decodeTokS?: number; completionTokens?: number }> | null = null
+      // Strata 等引擎在响应 JSON 中直接携带 timings.predicted_per_second（它们没有 llama-server 的 /metrics）
+      let apiDecodeTokS: number | null = null
       // ── idle 看门狗（借鉴 DeepSeek-Reasonix 的 defaultStreamIdleTimeout）──
       // 流已开始（已收到首个数据块）后，若连续 IDLE_TIMEOUT_MS 无任何新数据，则判定为服务假死并主动中止，
       // 避免半开连接永久阻塞前端转圈。整体请求兜底仍为下方 300000ms。
@@ -5735,6 +5737,9 @@ export function registerIpcHandlers(): void {
             }
             try {
               const parsed = JSON.parse(payload)
+              // Strata 引擎：chunk 内直接携带 timings（predicted_per_second = 生成速度 tok/s）
+              const apiTps = parsed?.timings?.predicted_per_second
+              if (typeof apiTps === 'number' && isFinite(apiTps) && apiTps > 0) apiDecodeTokS = apiTps
               // 提取 usage（llama-server 在最后一个 SSE 事件中返回，choices 为空数组）
               if (parsed?.usage) {
                 lastUsage = {
@@ -5896,12 +5901,32 @@ export function registerIpcHandlers(): void {
           activeChatStreams.delete(streamId)
           resolve({ success: true })
 
-          // /metrics 异步获取（与监控面板同源）；返回后作为「补充事件」发送，
-          // 不携带 done，因此不会触发前端二次 finalize / 二次工具执行。
-          if (endMetricsPromise) {
+          // 生成速度补充事件（不携带 done，不会触发前端二次 finalize / 二次工具执行）。
+          // 来源优先级：① 响应内 timings.predicted_per_second（Strata 等引擎）
+          //          ② /metrics（llama-server，与监控面板同源）
+          //          ③ 客户端实测兜底：completion_tokens ÷ (流结束 − 首token)，对任意引擎有效
+          const clientMeasuredTokS = (): number | undefined => {
+            const tok = lastUsage?.completionTokens
+            // firstTokenTime 是相对流起点的 TTFT（ms），不是绝对时间戳；
+            // 解码耗时 = 流总耗时 − 首 token 等待时间，两端必须同基准。
+            const elapsedMs = (Date.now() - streamStartTime) - (firstTokenTime ?? 0)
+            if (firstTokenTime != null && tok != null && tok > 0 && elapsedMs > 300) {
+              return tok / (elapsedMs / 1000)
+            }
+            return undefined
+          }
+          if (apiDecodeTokS != null) {
+            e.sender.send(channel, { streamId, metrics: { decodeTokS: apiDecodeTokS, completionTokens: lastUsage?.completionTokens } })
+          } else if (endMetricsPromise) {
             endMetricsPromise
-              .then(m => { e.sender.send(channel, { streamId, metrics: m }) })
+              .then(m => {
+                const tokS = (typeof m.decodeTokS === 'number' && m.decodeTokS > 0) ? m.decodeTokS : clientMeasuredTokS()
+                if (tokS !== undefined) e.sender.send(channel, { streamId, metrics: { ...m, decodeTokS: tokS } })
+              })
               .catch(() => { })
+          } else {
+            const fb = clientMeasuredTokS()
+            if (fb !== undefined) e.sender.send(channel, { streamId, metrics: { decodeTokS: fb, completionTokens: lastUsage?.completionTokens } })
           }
         })
       })
