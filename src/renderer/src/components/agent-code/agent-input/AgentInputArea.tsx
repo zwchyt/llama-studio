@@ -31,6 +31,7 @@ import { AgentPrefillBar, AgentTopBarCtx, AniIconButton } from '../agent-message
 import { AttachmentTextPreview, type PreviewableAttachment } from '../agent-message/AttachmentTextPreview'
 import { PackedTextEditor } from './PackedTextEditor'
 import { RichInput, claimChipTip, type ChipKind, type RichValue } from './RichInput'
+import { ChatFluidCanvas } from './ChatFluidCanvas'
 import { Markdown } from '../../../markdown/markstream'
 import { INPUT_FOLD_CAP } from '../utils/constants'
 import { TOOL_META, formatToolArgs } from '../agent-tools'
@@ -705,6 +706,8 @@ export function AgentInputArea({
         </div>
       <div className="chat-input-row">
         <div className={`chat-input-field${dragOver ? ' dragover' : ''}`}>
+          {/* 流体光斑：大球在框内物理碰撞，光晕叠加出一团流动的液体感（纯 Canvas，不挡交互） */}
+          <ChatFluidCanvas />
           {/* /命令 补全浮层：锚定输入字段本体（CSS 绝对定位 left/right:0 + bottom:100%），
               与输入框同宽、紧贴框顶向上弹出——不依赖输入区 padding（hero 空态 padding 不同
               也不会错位），也不受附件托盘/排队条高度影响。通用模式 detectSlash 不触发，

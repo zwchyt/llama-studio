@@ -37,7 +37,7 @@ import { parseSlashCommand, findCommand, expandCommandTemplate } from '../../../
 import { newMsgId, newSessionId } from '../utils/ids'
 import { isRealtimeMetaContent } from '../utils/realtimeTurns'
 import { MIN_EXEC_DISPLAY_MS, PI_UNDO_PREFIX, PROJECTS_SYNC_MS, COMPACTION_RESERVE_FLOOR_TOKENS, COMPACTION_KEEP_RECENT_RATIO, COMPACTION_KEEP_RECENT_FLOOR_TOKENS } from '../utils/constants'
-import { CHIP_MARK, type RichChip } from '../agent-input/RichInput'
+import { CHIP_MARK, type ChipKind, type RichChip } from '../agent-input/RichInput'
 
 /** 把输入文本里的 \uFFFC 占位符按顺序替换成胶囊正文：内联胶囊的顺序 = 编辑器里的顺序 */
 function expandChips(text: string, chips: RichChip[]): { text: string; ranges: NonNullable<AgentMessage['chipRanges']> } {
@@ -971,26 +971,31 @@ export function useAgentLoop({
   runPiTurnRef.current = runPiTurn
 
   // ── 区域：发送消息（构建附件、创建会话、调用 agent） ──
-  const handleSend = useCallback(async (overrideText?: string, overrideAttachments?: Attachment[], _packedHint?: string) => {
+  const handleSend = useCallback(async (overrideText?: string, overrideAttachments?: Attachment[], _packedHint?: string, overrideChip?: { text: string; label: string; kind?: ChipKind }) => {
     // 用户手势内预热音频：否则完成提示音（await 后播放）会被自动播放策略静默拦截
     warmUpAudio()
     // 发送飞行起跑快照（输入框盒/文字位/旧行位置，同步 DOM 读取；内部吞错，绝不影响发送）
     noteSendIntent()
-    const attachmentsForSend: Attachment[] = overrideAttachments ?? attachedFiles.map(a => ({
+    const attachmentsForSend: Attachment[] = overrideAttachments ?? (overrideChip ? [] : attachedFiles.map(a => ({
       name: a.name,
       type: a.isImage ? 'image' : 'file',
       dataUrl: a.isImage ? a.dataUrl : undefined,
       content: a.isImage ? undefined : a.content,
       // 带得上磁盘路径：气泡里的胶囊点一下就能在右侧预览打开原文件
       ...(a.path ? { path: a.path } : {}),
-    }))
+    })))
     // 引用胶囊：仅在非 override（非重新生成/重发）时拼入正文，作为引用块；最后接用户自己输入的正文。
     // 超长打包 chip 的内容是用户正文的前段，排在最前。
     // 内联胶囊按占位符顺序展开成正文 —— 顺序天然等于编辑器里看到的顺序，
     // 不再需要"胶囊排最前/最后"那套拼装规则。
     // 内联胶囊（折叠/引用/代码/附件）按占位符顺序展开成正文 —— 顺序天然等于编辑器里的顺序。
     // 同时记下「折叠/代码」两类在正文里的区间，供气泡渲染成可点开的折叠块。
-    const expanded = overrideText === undefined ? expandChips(input, chips) : { text: overrideText, ranges: [] }
+    const expanded = overrideChip
+      ? {
+          text: overrideChip.text,
+          ranges: [{ start: 0, end: overrideChip.text.length, label: overrideChip.label, kind: overrideChip.kind ?? 'code' }],
+        }
+      : overrideText === undefined ? expandChips(input, chips) : { text: overrideText, ranges: [] }
     const rawBody = expanded.text
     const outgoing = rawBody
     const text = outgoing.trim()
@@ -1034,25 +1039,31 @@ export function useAgentLoop({
     if (sendingRef.current && !loading) {
       // 异步准备窗口（loading 已置真前）：沿用原排队兜底，避免并发双流
       pendingSendRef.current.push({ text: outgoing, attachments: attachmentsForSend, packedText: undefined })
-      setInput('')
-      editorRef.current?.resize()
-      setAttachedFiles([])
-      if (overrideText === undefined) { setChips([]); setCodeSnippets([]) }
+      if (!overrideChip) {
+        setInput('')
+        editorRef.current?.resize()
+        setAttachedFiles([])
+        if (overrideText === undefined) { setChips([]); setCodeSnippets([]) }
+      }
       return
     }
     if (loading) {
       // 空插话：仅复位输入，不向 SDK 发空消息
       if (!resolvedText && attachmentsForSend.length === 0) {
+        if (!overrideChip) {
+          setInput('')
+          editorRef.current?.resize()
+          setAttachedFiles([])
+          if (overrideText === undefined) { setChips([]); setCodeSnippets([]) }
+        }
+        return
+      }
+      if (!overrideChip) {
         setInput('')
         editorRef.current?.resize()
         setAttachedFiles([])
         if (overrideText === undefined) { setChips([]); setCodeSnippets([]) }
-        return
       }
-      setInput('')
-      editorRef.current?.resize()
-      setAttachedFiles([])
-      if (overrideText === undefined) { setChips([]); setCodeSnippets([]) }
       // 运行中：追加（followUp）走前端队列，当前轮 runPiTurn 结束后自动发起独立新轮，
       // 让模型真正作答（SDK 自动续跑会被单轮 runPiTurn 架构吞掉回复）。
       followUpQueueRef.current.push({ text: resolvedText, attachments: attachmentsForSend, packedText: undefined })
@@ -1072,8 +1083,11 @@ export function useAgentLoop({
     sendingRef.current = true
     try {
       // 立即清空输入框并复位高度：消息已成功加入会话，避免输入框残留刚发出的内容
-      setInput('')
-      editorRef.current?.resize()
+      // （overrideChip 是外部直接发送的胶囊消息，不动用户当前草稿）
+      if (!overrideChip) {
+        setInput('')
+        editorRef.current?.resize()
+      }
 
       const pid = activeProjectId
       // 确保存在活动会话：项目可能尚无会话（sessions:[]），首次发送时就地创建，避免「按两次才发送」
@@ -1100,7 +1114,7 @@ export function useAgentLoop({
 
       // 构建附件（已在上文算好 attachmentsForSend）
       const attachments = attachmentsForSend
-      if (overrideText === undefined) { setAttachedFiles([]); setChips([]); setCodeSnippets([]) }
+      if (overrideText === undefined && !overrideChip) { setAttachedFiles([]); setChips([]); setCodeSnippets([]) }
 
       // packedText：本次发送含「超长打包 chip」的那段正文 → 气泡里该段显示为 chip
       const packedPart = undefined

@@ -24,7 +24,7 @@ import { useStore } from '../../../store/useStore'
 import { usePopoverDismiss } from '../../../utils/usePopoverDismiss'
 import { useBubbleTip } from '../../useBubbleTip'
 import { isSentinelTabPath } from '../utils/constants'
-import { PANEL_ICON, PANEL_LABEL, PANEL_ORDER, PANEL_SHORTCUT } from '../utils/panels'
+import { CHAT_PANEL_ORDER, PANEL_ICON, PANEL_LABEL, PANEL_ORDER, PANEL_SHORTCUT } from '../utils/panels'
 import { rovingKeyNav } from '../utils/rovingKeyNav'
 import { AgentMarkdown } from '../agent-message'
 // PdfViewer 内部静态依赖 pdfjs+worker（≈2MB）：改为 React.lazy —— 只在真正打开
@@ -81,7 +81,7 @@ export type AgentPreviewSlotProps = {
   clearHtmlAnnotations: () => void
   removeHtmlAnnotation: (id: string) => void
   sendHtmlAnnotations: () => void
-  sendAnnotationsToAgent: (text: string) => void
+  sendAnnotationsToAgent: (text: string, label?: string) => void
   // Git 变更面板
   gitChanges: GitChanges | null
   gitLoading: boolean
@@ -152,8 +152,10 @@ export function AgentPreviewSlot({
   // 纯「选择工作区」界面（没有任何已打开工作区）：此时右栏只有入口卡，
   // 没有标签条 / 文件树需要保宽度，面板可以一直缩到窗口实际可用宽度。
   const pickerOnly = rightPanelMode === 'menu' && openPanels.length === 0
+  // 聊天模式只保留浏览器 / 预览 / 上下文三个工作区（编辑模式六个）
+  const panelOrder = plainChat ? CHAT_PANEL_ORDER : PANEL_ORDER
   // 所有工作区全开时「+」已无可添加项，按钮和菜单都不渲染，避免点出空菜单
-  const allPanelsOpen = openPanels.length > 0 && PANEL_ORDER.every(v => openPanels.includes(v))
+  const allPanelsOpen = openPanels.length > 0 && panelOrder.every(v => openPanels.includes(v))
 
   // ── 收起动画对齐左栏：两层修正 ——
   //    1) 位移：collapsed 态的 margin-right 需等于面板自身宽度（--agent-right-collapse-offset）。
@@ -515,8 +517,8 @@ export function AgentPreviewSlot({
       </div>
       <div ref={collapserRef} className={`agent-code-right-collapser ${!treeOnly ? 'panel-resizable' : ''} ${treeOpen && !slotEmpty ? '' : 'collapsed'}${pickerOnly ? ' picker-only' : ''}`}>
         {/* 面板顶部：已打开工作区的标签条（可并存、点标签切换、× 单独关闭）+「+」开选择界面。
-            通用模式没有这套工作区，维持原样（只有内容区）。 */}
-        {!plainChat && openPanels.length > 0 && (
+            聊天模式与编辑模式共用，只是可选项收窄为浏览器 / 预览 / 上下文三个。 */}
+        {openPanels.length > 0 && (
           <div className="agent-code-panel-head">
             <div ref={panelTabsRef} className="agent-code-panel-tabs" role="tablist" aria-label="右侧面板工作区">
               {openPanels.map(v => {
@@ -583,7 +585,7 @@ export function AgentPreviewSlot({
             {/* 下拉菜单渲染在 .agent-code-panel-tabs 外部，避免被 overflow-x: auto 裁剪 */}
             {addMenuOpen && addMenuPos && !allPanelsOpen && (
               <div ref={addMenuRef} className="agent-code-add-workspace-menu" style={{ left: addMenuPos.left }}>
-                {PANEL_ORDER.filter(v => !openPanels.includes(v)).map(v => {
+                {panelOrder.filter(v => !openPanels.includes(v)).map(v => {
                   const Icon = PANEL_ICON[v]
                   return (
                     <button
@@ -933,7 +935,7 @@ export function AgentPreviewSlot({
           {rightPanelMode === 'menu' && (
             <div className="agent-code-panel-picker">
               <div className="agent-code-panel-picker-list">
-                {PANEL_ORDER.map(v => {
+                {panelOrder.map(v => {
                   const Icon = PANEL_ICON[v]
                   return (
                     <button

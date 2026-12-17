@@ -259,6 +259,8 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
   ref,
 ) {
   const elRef = useRef<HTMLDivElement>(null)
+  // 高度动画容器：只过渡它的 height，编辑器本体高度瞬时落定并底对齐（详见 resize）
+  const growRef = useRef<HTMLDivElement>(null)
   // 正在 IME 组字：期间绝不重建 DOM
   const composingRef = useRef(false)
   // chips 的即时镜像：一次挂多个附件时会**连续**调 insertChip，而 value 要等 React 重渲染
@@ -289,9 +291,16 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
     const el = elRef.current
     if (!el) return
     const { text, ids } = serializeIds(el)
+    // 编辑器本体不做高度过渡：高度瞬时落定成最终值，自定义光标同步读到的 box 始终是
+    // 最终盒模型，不会因动画中的旧底边触发滚动；文字位置全程不动。
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
-    el.style.overflowY = el.scrollHeight > maxHeight + 1 ? 'auto' : 'hidden'
+    const contentH = el.scrollHeight
+    const target = Math.min(contentH, maxHeight)
+    el.style.height = `${target}px`
+    el.style.overflowY = contentH > maxHeight + 1 ? 'auto' : 'clip'
+    // 平滑长高/收回交给外层容器：容器 height 过渡 + overflow:hidden，
+    // 编辑器在容器内底对齐，所以外框顶边伸缩时文字本身保持静止（不闪、不抖）。
+    if (growRef.current) growRef.current.style.height = `${target}px`
     // 只有胶囊没有文字也算「有内容」：serializeIds 会 trim 首尾换行，纯胶囊输入框
     // 的 text 是空串，漏判的话占位提示会顶在胶囊前面
     el.dataset.empty = text.length === 0 && ids.length === 0 ? 'true' : 'false'
@@ -354,6 +363,8 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
   // 文件拖放悬停时的自定义插入指示线：系统"+复制"徽章是 OS 画的，去不掉，
   // 但可以用主题色竖条标记插入点，比细光标显眼得多
   const dragCaretRef = useRef<HTMLDivElement>(null)
+  // 自定义文本光标：原生 caret 宽度改不了，用一根 3px 竖条跟随选区（浅/暗主题都走 --accent）
+  const customCaretRef = useRef<HTMLDivElement>(null)
 
   const caretOffset = useCallback((): number => {
     const el = elRef.current
@@ -381,6 +392,106 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
     document.addEventListener('selectionchange', enforceCaretBeforeChips)
     return () => document.removeEventListener('selectionchange', enforceCaretBeforeChips)
   }, [caretOffset, caretAt])
+
+  // 把 3px 竖条贴到当前插入点；折叠 range 拿不到矩形时退回输入区 padding 原点 + 行高
+  const syncCustomCaret = useCallback((scrollIntoView = true) => {
+    const bar = customCaretRef.current
+    const el = elRef.current
+    if (!bar || !el) return
+    const sel = window.getSelection()
+    if (document.activeElement !== el || !sel || sel.rangeCount === 0 || !sel.isCollapsed
+      || !sel.anchorNode || !el.contains(sel.anchorNode)) {
+      bar.style.display = 'none'
+      return
+    }
+    const box = el.getBoundingClientRect()
+    const range = sel.getRangeAt(0)
+    // 增高/收起动画期间 box 在逐帧变化：此时不做「超出可视区就隐藏」的判断，
+    // 否则打字换行时 caret 会在动画的一两帧里闪没。动画结束后再按最终边界判断。
+    const animating = el.dataset.hAnimating === '1'
+    const cs = getComputedStyle(el)
+    const lh = parseFloat(cs.lineHeight)
+    const lineHeight = Number.isFinite(lh) ? lh : parseFloat(cs.fontSize) * 1.5 || 20
+
+    // 有内容时折叠 range 的 rect reliable（height = 行高，left/top 是插入点）；
+    // 空编辑器时 rect 全零，退回 padding 原点。
+    const read = () => {
+      const b = range.getBoundingClientRect()
+      if (b.width === 0 && b.height === 0 && b.left === 0 && b.top === 0) {
+        return {
+          left: box.left + parseFloat(cs.paddingLeft || '0'),
+          top: box.top + parseFloat(cs.paddingTop || '0'),
+          height: lineHeight,
+        }
+      }
+      return { left: b.left, top: b.top, height: b.height || lineHeight }
+    }
+
+    let m = read()
+    // 只在打字/移动光标时把插入点带回视野；用户手动滚动不干预，否则滚动条被锁死
+    if (scrollIntoView) {
+      if (m.top + m.height > box.bottom - 2) {
+        el.scrollTop += m.top + m.height - box.bottom + 8
+        m = read()
+      } else if (m.top < box.top + 2) {
+        el.scrollTop -= box.top - m.top + 8
+        m = read()
+      }
+    }
+
+    // 关键：不钳制位置。超出可视区就隐藏，钳到框边会显示成错误位置。
+    if (!animating && (box.width <= 0 || box.height <= 0
+      || m.top + m.height > box.bottom + 1 || m.top < box.top - 1
+      || m.left + 3 < box.left || m.left > box.right)) {
+      bar.style.display = 'none'
+      return
+    }
+
+    bar.style.display = 'block'
+    bar.style.left = `${m.left}px`
+    bar.style.top = `${m.top}px`
+    bar.style.height = `${m.height}px`
+    // 每次落点重置闪烁，和原生光标一样从"亮"开始
+    bar.style.animation = 'none'
+    void bar.offsetWidth
+    bar.style.animation = ''
+  }, [])
+
+  useEffect(() => {
+    const sync = () => syncCustomCaret()
+    // 滚动/resize 时只更新光标位置，不自动滚动，避免和用户手动滚动打架
+    const syncNoScroll = () => syncCustomCaret(false)
+    document.addEventListener('selectionchange', sync)
+    const el = elRef.current
+    el?.addEventListener('scroll', syncNoScroll, true)
+    window.addEventListener('scroll', syncNoScroll, true)
+    window.addEventListener('resize', syncNoScroll)
+    const ro = new ResizeObserver(syncNoScroll)
+    if (el) ro.observe(el)
+    // 高度过渡期间标记，结束后再按最终边界校一次光标（见 syncCustomCaret）
+    const onStart = (e: TransitionEvent) => {
+      if (e.propertyName === 'height' && el) el.dataset.hAnimating = '1'
+    }
+    const onEnd = (e: TransitionEvent) => {
+      if (e.propertyName !== 'height' || !el) return
+      delete el.dataset.hAnimating
+      syncNoScroll()
+    }
+    el?.addEventListener('transitionrun', onStart)
+    el?.addEventListener('transitionend', onEnd)
+    el?.addEventListener('transitioncancel', onEnd)
+    sync()
+    return () => {
+      document.removeEventListener('selectionchange', sync)
+      el?.removeEventListener('scroll', syncNoScroll, true)
+      window.removeEventListener('scroll', syncNoScroll, true)
+      window.removeEventListener('resize', syncNoScroll)
+      el?.removeEventListener('transitionrun', onStart)
+      el?.removeEventListener('transitionend', onEnd)
+      el?.removeEventListener('transitioncancel', onEnd)
+      ro.disconnect()
+    }
+  }, [syncCustomCaret])
 
   // 点开过公式：等光标离开那段源码后再收起渲染
   const needsReformatRef = useRef(false)
@@ -680,6 +791,8 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
 
   return (
     <>
+    {/* 高度动画容器：只过渡外层 height，编辑器本体瞬时落定并底对齐（见 resize） */}
+    <div ref={growRef} className="chat-input-grow">
     <div
       ref={elRef}
       className={`chat-input chat-input-editor${className ? ` ${className}` : ''}`}
@@ -782,7 +895,9 @@ export const RichInput = forwardRef<RichInputHandle, Props>(function RichInput(
         onEditChip?.(id, (chipEl.dataset.kind as ChipKind) ?? 'fold')
       }}
     />
+    </div>
     <div ref={dragCaretRef} className="chat-drag-caret" aria-hidden="true" />
+    <div ref={customCaretRef} className="chat-custom-caret" aria-hidden="true" />
     </>
   )
 })

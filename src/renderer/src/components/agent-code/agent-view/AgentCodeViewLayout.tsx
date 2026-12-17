@@ -195,7 +195,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   } = inputDomain
   const {
     htmlAnnotateActive, htmlAnnotations, injectHtmlAnnotate, toggleHtmlAnnotate,
-    clearHtmlAnnotations, removeHtmlAnnotation, openFileAtLine, openPreviewAtLine, openPreview, openMemoryImage, openMemoryText, openTabs,
+    clearHtmlAnnotations, removeHtmlAnnotation, openFileAtLine, openPreviewAtLine, openPreview, openMemoryImage, openMemoryText,
   } = previewDomain
   const {
     loading, streaming, thinkDone,
@@ -290,8 +290,6 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   const chatToolOnCount = PLAIN_CHAT_TOOL_NAMES.filter(
     n => (n === 'web_search' ? searchEnabled : chatTools.includes(n))
   ).length
-  // 右侧面板开关：编码模式常驻；通用模式只有在确实打开了预览标签时才需要它
-  const showRightToggle = mode === 'code' || openTabs.length > 0
   // 空会话：欢迎页与「hero 输入」同时成立——输入框从底部抬到中间，与欢迎内容组成一个居中块。
   // 一旦有了消息就恢复成贴底的常规输入区（用户要的「运行时就回到下面」）。
   const chatEmpty = !activeSession || activeSession.messages.length === 0
@@ -831,26 +829,16 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
                   )}
                 </div>
               )}
-              {/* 右侧面板展开按钮：编码模式下它不再只是「展开文件树」——点开后面板直接
-                  展开成工作区选择界面（文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文），
-                  点哪个侧边面板就切成哪个界面。通用模式保留原来的单按钮开合，
-                  且只在确实打开了预览标签时才出现（否则是点了没反应的按钮）。 */}
-              {plainChat ? (
-                showRightToggle && (
-                  <button className="chat-collapse-btn chat-collapse-btn--topbar" onClick={() => { setContextModalOpen(false); setTreeOpen(v => !v) }}>
-                    {treeOpen ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
-                  </button>
-                )
-              ) : (
-                <button
-                  className="chat-collapse-btn chat-collapse-btn--topbar"
-                  onClick={toggleRightEntry}
-                  aria-label="展开右侧面板：文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文"
-                  {...tip('展开右侧面板：文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文')}
-                >
-                  {treeOpen ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
-                </button>
-              )}
+              {/* 右侧面板展开按钮：两种模式同一套行为——点开是工作区选择界面 / 恢复已打开的工作区，
+                  面板展开时再点收起。编辑模式六个工作区，聊天模式只有浏览器 / 预览两个。 */}
+              <button
+                className="chat-collapse-btn chat-collapse-btn--topbar"
+                onClick={() => { if (plainChat) setContextModalOpen(false); toggleRightEntry() }}
+                aria-label={plainChat ? '展开右侧面板：浏览器 / 预览 / 上下文' : '展开右侧面板：文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文'}
+                {...tip(plainChat ? '展开右侧面板：浏览器 / 预览 / 上下文' : '展开右侧面板：文件树 / 变更 / 终端 / 浏览器 / 预览 / 上下文')}
+              >
+                {treeOpen ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
+              </button>
             </div>
           </div>
           <div className="chat-messages" ref={chatScrollRef} onScroll={onChatScroll} onWheel={onChatWheel} onTouchMove={pauseFollow} onMouseDown={markUserInput} onKeyDown={markUserInput} onMouseUp={handleMessagesMouseUp}>

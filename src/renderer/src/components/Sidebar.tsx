@@ -21,7 +21,6 @@ import '../styles/sidebar.css'
 
 // 导航栏那个 Agent Code 入口的名字：固定叫「智能体」（README 对这组界面的统称），
 // 不跟着模式叫「聊天 / 编码」——紧挨着下面就是那两个切换按钮，同名会让人以为有两组入口。
-const AGENT_ENTRY_LABEL = '智能体'
 
 interface NavItemProps {
   /** 图标。可省略——省略时只渲染文字。 */
@@ -275,10 +274,6 @@ export default function Sidebar() {
     />
   )
 
-  // Agent Code 在导航栏上的入口：图标跟着当前模式换（聊天 / 编码），
-  // hover 动画走 animateicons，与其余导航项同一套。
-  const modeItem = MODE_ITEMS.find(i => i.mode === agentMode) ?? MODE_ITEMS[0]
-
   // 两个「收起」类分工不同，别合并（见 sidebar.css 顶部的说明）：
   //   collapsed = 用户选择了收起（宽度窄）。取 store 的 collapsed 原值，悬浮展开期间也带着，
   //               所以悬浮展开不会把 wrapper 撑宽、把主界面往右挤。
@@ -298,23 +293,9 @@ export default function Sidebar() {
         {/* ── 常驻导航项：清单与顺序见 utils/navConfig.ts 的 NAV_ITEMS ── */}
         {NAV_ITEMS.map(renderNavItem)}
 
-        {/* ── Agent Code 入口：名字固定「智能体」，图标跟随当前模式（聊天 / 编码）──
-            紧贴下面那个会话槽放，让「入口 → 模式切换 → 会话列表」在视觉上连成一件事。
-            收起态会话槽仍保留在窄轨里（模式切换改为竖排图标、会话列表缩成迷你列表），
-            因此收起后也能直接切模式、切会话。
-            激活判据用 isActiveItem（view 是 agent-code 且模式对得上）——modeItem 就是按
-            当前模式挑的，所以它恒等于「正停在 Agent Code」。 */}
-        <NavItem
-          key={navKeyOf(modeItem)}
-          icon={modeItem.icon}
-          label={AGENT_ENTRY_LABEL}
-          active={isActiveItem(modeItem)}
-          onClick={() => openItem(modeItem)}
-          onHover={() => preloadViewOnHover(modeItem.key)}
-          onTip={makeTipHandler(AGENT_ENTRY_LABEL)}
-        />
-
         {/* ── Agent Code 区：模式切换 + 新建 + 会话列表 ──
+            原来这里还有一个固定的「智能体」入口，它只是按当前模式跳到聊天 / 编码，
+            与下面的两个模式入口完全重复，已删除；直接点「聊天 / 编码」即可进入对应界面。
             模式切换（对话 / 工作台）在这里直接渲染；列表的状态与组件本体仍归 AgentCodeView，
             渲染时经 portal **追加**进这个槽位（见 agent-code/agent-view/AgentCodeViewLayout.tsx）。
             所以 DOM 顺序天然是「模式切换 → 新建聊天/新添项目 → 会话列表」，列表不需要让位，

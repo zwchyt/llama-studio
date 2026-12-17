@@ -1,8 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { ArrowLeftIcon, ArrowRightIcon, RefreshCwIcon, GlobeIcon, XIcon, ExternalLinkIcon, MessageSquarePlusIcon, Trash2Icon, SendIcon, HouseIcon, PlusIcon, MinusIcon } from '@animateicons/react/lucide'
+import { ArrowLeftIcon, ArrowRightIcon, RefreshCwIcon, GlobeIcon, XIcon, ExternalLinkIcon, MousePointerClickIcon, HouseIcon, PlusIcon, MinusIcon } from '@animateicons/react/lucide'
+import type { MousePointerClickIconHandle } from '@animateicons/react/lucide'
 import '../styles/agent-browser.css'
 import { registerBrowserNavigator } from './agent-code/utils/browserController'
 import { useBubbleTip } from './useBubbleTip'
+import { useThemeStore } from '../store/themeStore'
 // 注释工具脚本（?raw 打包为字符串）：webview dom-ready 后 executeJavaScript 注入。
 // 不走 webview preload 属性——preload 仅接受 file: 协议，dev 模式（http 页面）无法加载。
 import AGENT_ANNOTATE_SCRIPT from '../utils/agentAnnotateScript.js?raw'
@@ -81,9 +83,14 @@ export function formatAnnotations(list: UiAnnotation[]): string {
   return lines.join('\n')
 }
 
-export default function AgentBrowser({ visible = true, onSendToAgent }: { visible?: boolean; onSendToAgent?: (text: string) => void }) {
+export default function AgentBrowser({ visible = true, onSendToAgent }: { visible?: boolean; onSendToAgent?: (text: string, label?: string) => void }) {
   // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；return 里放一次 {tipNode}）
-  const { tipHandlers: tip, tipNode } = useBubbleTip()
+  const { tipHandlers: tip, tipNode, showTip, hideTip } = useBubbleTip()
+  const theme = useThemeStore(s => s.theme)
+  const themeRef = useRef(theme)
+  themeRef.current = theme
+  const sendRef = useRef(onSendToAgent)
+  sendRef.current = onSendToAgent
   const [initialUrl, setInitialUrl] = useState('')
   const [inputUrl, setInputUrl] = useState('')
   const [title, setTitle] = useState('')
@@ -99,6 +106,16 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
   const zoomRef = useRef(zoom)
   useEffect(() => { zoomRef.current = zoom }, [zoom])
   const webviewRef = useRef<WebviewElement | null>(null)
+  // 元素选择按钮的动态指针图标：悬停时播放点击动画
+  const annotateIconRef = useRef<MousePointerClickIconHandle>(null)
+  // webview 是否已完成挂载并触发过 dom-ready：未就绪时调 executeJavaScript 会抛
+  // "The WebView must be attached to the DOM and the dom-ready event emitted..."
+  const readyRef = useRef(false)
+  const execPage = useCallback((code: string) => {
+    const wv = webviewRef.current
+    if (!wv || !readyRef.current) return
+    try { void wv.executeJavaScript(code).catch(() => {}) } catch {}
+  }, [])
   const inputRef = useRef<HTMLInputElement>(null)
 
   // ── Agent browser_show：受控导航 ──
@@ -165,64 +182,67 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
   }, [])
 
   // 注释模式开关：通知 webview 内的注释工具（preload 会回传状态）
+  // 开启前先清掉页内遗留注释，保证这次选中的元素是唯一待发送的一条
   const toggleAnnotate = useCallback(() => {
-    const wv = webviewRef.current
-    if (!wv) return
-    wv.executeJavaScript('window.__agentAnnotate && window.__agentAnnotate.toggle()').catch(() => {})
-  }, [])
-
-  // 清空全部注释
-  const clearAnnotations = useCallback(() => {
-    setAnnotations([])
-    webviewRef.current?.executeJavaScript('window.__agentAnnotate && window.__agentAnnotate.clear()').catch(() => {})
-  }, [])
-
-  // 删除单条注释
-  const removeAnnotation = useCallback((id: string) => {
-    setAnnotations(prev => prev.filter(a => a.id !== id))
-    webviewRef.current?.executeJavaScript(`window.__agentAnnotate && window.__agentAnnotate.removeById(${JSON.stringify(id)})`).catch(() => {})
-  }, [])
-
-  // 发送给 Agent：结构化 Markdown → 回调 AgentCodeView（模型未启动时填入输入框）
-  // 发送成功后清空注释：宿主面板卡片消失 + 页面内角标清除（内容已在会话消息中可复查）
-  const sendToAgent = useCallback(() => {
-    if (!annotations.length) return
-    onSendToAgent?.(formatAnnotations(annotations))
-    setAnnotations([])
-    webviewRef.current?.executeJavaScript('window.__agentAnnotate && window.__agentAnnotate.clear()').catch(() => {})
-  }, [annotations, onSendToAgent])
+    if (!readyRef.current) return
+    const next = !annotateActive
+    const js = next
+      ? 'window.__agentAnnotate && (window.__agentAnnotate.clear(), window.__agentAnnotate.toggle())'
+      : 'window.__agentAnnotate && window.__agentAnnotate.toggle()'
+    execPage(js)
+    setAnnotateActive(next)
+  }, [annotateActive, execPage])
 
   // 轮询取回注释工具状态（active + 注释列表）。为什么必须轮询：
   // ① 注入脚本在 guest 页面上下文，webview 不能挂 preload（只接受 file: 协议，dev 的
   //    http 页面加载不了），页面侧没有 IPC 通道能推给宿主；
   // ② 页面内还有 Ctrl+Shift+F 可以自行开关注释，宿主不轮询就永远不知道。
-  // 间隔保持 800ms：这个间隔**就是**宿主按钮的状态滞后上限（点宿主按钮也要等下一轮才亮），
-  // 降频换来的省（1.25 → 0.4 次/秒 IPC）不值那个可感知的延迟。这里只把 setInterval 换成
-  // 自调度：guest 忙、单轮超过 800ms 时不会像 setInterval 那样把 tick 叠起来。
+  // 注释模式下（active）把间隔收紧到 250ms：页面里点「发送给 Agent」后要尽快把新注释
+  // 取回并直接发出，不再经右下角列表面板。
   useEffect(() => {
     if (!initialUrl || !visible) return
     const wv = webviewRef.current
     if (!wv) return
     let stopped = false
+    let activeNow = false
+    let autoSent = false
     let timer: ReturnType<typeof setTimeout> | null = null
     const tick = async () => {
       if (stopped) return
+      if (!readyRef.current) {
+        timer = setTimeout(() => void tick(), 800)
+        return
+      }
       try {
         const snap = await wv.executeJavaScript('window.__agentAnnotate && window.__agentAnnotate.snapshot()')
         if (snap && !stopped) {
-          setAnnotateActive(prev => prev === !!snap.active ? prev : !!snap.active)
-          setAnnotations(prev => {
-            const next = snap.annotations || []
-            if (prev.length === next.length && prev.every((a, i) => a.id === next[i].id && a.note === next[i].note && a.kind === next[i].kind)) return prev
-            return next
-          })
+          activeNow = !!snap.active
+          setAnnotateActive(prev => prev === activeNow ? prev : activeNow)
+          const next: UiAnnotation[] = snap.annotations || []
+          // 新注释出现：直接发送给 Agent（一步到位），并清空页内注释与角标
+          if (activeNow && next.length > 0 && !autoSent) {
+            autoSent = true
+            const first = next[0]
+            const label = next.length === 1
+              ? `UI 注释 · ${(first.note || first.elements[0]?.selector || '元素').slice(0, 16)}`
+              : `UI 注释 · ${next.length} 条`
+            sendRef.current?.(formatAnnotations(next), label)
+            setAnnotations([])
+            execPage('window.__agentAnnotate && window.__agentAnnotate.clear()')
+          } else if (!autoSent) {
+            setAnnotations(prev => {
+              if (prev.length === next.length && prev.every((a, i) => a.id === next[i].id && a.note === next[i].note && a.kind === next[i].kind)) return prev
+              return next
+            })
+          }
+          if (next.length === 0) autoSent = false
         }
       } catch {}
-      if (!stopped) timer = setTimeout(() => void tick(), 800)
+      if (!stopped) timer = setTimeout(() => void tick(), activeNow ? 250 : 800)
     }
     void tick()
     return () => { stopped = true; if (timer) clearTimeout(timer) }
-  }, [initialUrl, visible])
+  }, [initialUrl, visible, execPage])
 
   // webview dom-ready 后绑定事件
   useEffect(() => {
@@ -231,14 +251,17 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     if (!wv) return
 
     const onDomReady = () => {
+      readyRef.current = true
       // 上报 guest id：主进程 browser_screenshot 据此定位当前预览页（id 由主进程注册表校验）
       try { window.api.piAgent.browserSetGuest(wv.getWebContentsId()) } catch { /* 早期 webview 可能取不到 */ }
       // 设置缩放（从 ref 读取最新值，避免将 zoom 加入 effect 依赖导致所有监听重绑）
       try { wv.setZoomFactor(zoomRef.current) } catch {}
-      // 注入注释工具脚本（页面每次加载后重新注入；脚本自带防重复保护）
-      wv.executeJavaScript(AGENT_ANNOTATE_SCRIPT).catch(() => {})
+      // 注入注释工具脚本（页面每次加载后重新注入；脚本自带防重复保护），并把当前主题同步给页面内弹窗
+      wv.executeJavaScript(AGENT_ANNOTATE_SCRIPT)
+        .then(() => wv.executeJavaScript(`window.__agentAnnotate && window.__agentAnnotate.setTheme(${JSON.stringify(themeRef.current)})`))
+        .catch(() => {})
     }
-    const onStartLoad = () => { setLoading(true); setError(null); setAnnotateActive(false); setAnnotations([]) }
+    const onStartLoad = () => { readyRef.current = false; setLoading(true); setError(null); setAnnotateActive(false); setAnnotations([]) }
     const onStopLoad = () => {
       setLoading(false)
       try {
@@ -310,6 +333,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     } catch { /* getURL 在个别时机不可用，交给超时兜底 */ }
 
     return () => {
+      readyRef.current = false
       // webview 即将卸载：清掉主进程记录的活跃 guest，避免截到已销毁页面
       window.api.piAgent.browserSetGuest(null).catch(() => {})
       wv.removeEventListener('dom-ready', onDomReady)
@@ -327,6 +351,11 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     }
   // 隐藏时卸载 webview（销毁 guest 渲染进程），可见时重新挂载 → 事件需随 visible 重绑
   }, [initialUrl, visible, settleNav])
+
+  // 应用主题切换时，把新主题同步给页面内的注释弹窗（webview 未就绪时跳过，dom-ready 时会补同步）
+  useEffect(() => {
+    execPage(`window.__agentAnnotate && window.__agentAnnotate.setTheme(${JSON.stringify(theme)})`)
+  }, [theme, initialUrl, visible, execPage])
 
   // 隐藏时暂停 webview 后台活动，可见时恢复
   useEffect(() => {
@@ -457,8 +486,14 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
           {loading && <span className="agent-browser-loading-dot" />}
         </div>
         <div className="agent-browser-toolbar-right">
-          <button className={`agent-browser-nav-btn${annotateActive ? ' agent-browser-nav-btn--active' : ''}`} onClick={toggleAnnotate}>
-            <MessageSquarePlusIcon size={14} />
+          <button
+            className={`agent-browser-nav-btn${annotateActive ? ' agent-browser-nav-btn--active' : ''}`}
+            onClick={toggleAnnotate}
+            onMouseEnter={(e) => { annotateIconRef.current?.startAnimation?.(); showTip('元素选择器：点选页面元素添加注释', e.currentTarget) }}
+            onMouseLeave={() => { annotateIconRef.current?.stopAnimation?.(); hideTip() }}
+            aria-label="元素选择器：点选页面元素添加注释"
+          >
+            <MousePointerClickIcon ref={annotateIconRef} size={14} />
             {annotations.length > 0 && <span className="agent-browser-annotate-count">{annotations.length}</span>}
           </button>
           <span style={{ display: 'inline-flex' }} {...tip('缩小')}>
@@ -505,34 +540,6 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
             /* @ts-ignore */
             allowpopups="true"
           />
-          )}
-          {/* UI 注释面板：注释列表 + 发送给 Agent */}
-          {annotations.length > 0 && (
-            <div className="agent-browser-annotations">
-              <div className="agent-browser-annotations-head">
-                <span>UI 注释（{annotations.length}）</span>
-                <button className="agent-browser-annotations-clear" onClick={clearAnnotations} ><Trash2Icon size={11} /> 清空</button>
-              </div>
-              <div className="agent-browser-annotations-list">
-                {annotations.map(a => (
-                  <div className="agent-browser-annotations-item" key={a.id}>
-                    <div className="agent-browser-annotations-note">
-                      <span className={`agent-ann-kind kind-${a.kind}`}>{ANNOTATION_KIND_LABEL[a.kind]}</span>{a.note}
-                    </div>
-                    {a.kind === 'area' && a.rect
-                      ? <div className="agent-browser-annotations-sel" {...tip(`${Math.round(a.rect.w)}×${Math.round(a.rect.h)} @ (${Math.round(a.rect.x)}, ${Math.round(a.rect.y)})`)}>区域 {Math.round(a.rect.w)}×{Math.round(a.rect.h)} @ ({Math.round(a.rect.x)},{Math.round(a.rect.y)}) · 覆盖 {a.elements.length} 元素</div>
-                        : a.kind === 'text'
-                        ? <div className="agent-browser-annotations-sel" {...(a.text ? tip(a.text) : {})}>"{a.text}"</div>
-                        : <div className="agent-browser-annotations-sel" {...tip(a.elements.map(e => e.selector).join('\n'))}>{a.elements.length > 1 ? `多选 ${a.elements.length} 个元素` : (a.elements[0]?.selector || '')}</div>}
-                    {a.component && <div className="agent-browser-annotations-comp" {...tip(a.component)}>{a.component}</div>}
-                    <button className="agent-browser-annotations-del" onClick={() => removeAnnotation(a.id)} ><XIcon size={11} /></button>
-                  </div>
-                ))}
-              </div>
-              <button className="agent-browser-annotations-send" onClick={sendToAgent} disabled={!onSendToAgent}>
-                <SendIcon size={12} /> 发送给 Agent
-              </button>
-            </div>
           )}
         </>
       ) : (

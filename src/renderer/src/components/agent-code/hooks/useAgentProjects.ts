@@ -401,14 +401,18 @@ export function useAgentProjects({ storedProjects }: {
   /** ── 「基于此聊天新建编码会话」──
       把通用会话的上下文复制到一个**新建的编码项目**里，原聊天保持不变。
       这是两种模式之间唯一的单向通道：通用 → 编码，且只复制、不迁移。
-      目标目录由用户现场选择；若已有项目使用同一目录则直接复用该项目。 */
-  const forkChatToCode = useCallback(async (chatSessId: string) => {
+      目标目录由调用方传入（应用内目录弹窗选定/输入）；未传时才退回系统目录选择框。
+      若已有项目使用同一目录则直接复用该项目。 */
+  const forkChatToCode = useCallback(async (chatSessId: string, dirArg?: string) => {
     const chatWs = projects.find(isChatWorkspace)
     const src = chatWs?.sessions.find(s => s.id === chatSessId)
     if (!src) { notify('找不到要转换的聊天', 'error'); return null }
-    const res = await safeCall<{ path: string | null }>(() => window.api.selectDirectory(), '选择目录')
-    if (!res?.path) return null
-    const dir = res.path
+    let dir = dirArg?.trim() ?? ''
+    if (!dir) {
+      const res = await safeCall<{ path: string | null }>(() => window.api.selectDirectory(), '选择目录')
+      if (!res?.path) return null
+      dir = res.path
+    }
     // 复制上下文：消息逐条浅拷贝（toolCalls / attachments 一并带上），压缩摘要也带上
     const copied = src.messages.map(m => ({ ...m }))
     const sess: AgentSession = {

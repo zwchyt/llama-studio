@@ -830,6 +830,8 @@ html.is-panel-resizing .agent-think-body .table-node {
   overflow-wrap: anywhere;
   outline: none;
   cursor: text;
+  /* 原生 caret 宽度 Chromium 不允许 CSS 调整：隐藏它，改用下面的 3px 自定义竖条 */
+  caret-color: transparent;
 }
 
 /* contenteditable 没有原生 placeholder：靠 data-empty + ::before 做视觉提示。
@@ -868,6 +870,26 @@ html.is-panel-resizing .agent-think-body .table-node {
   pointer-events: none;
   z-index: 9999;
   display: none;
+}
+
+/* 自定义文本光标：3px 竖条，替代不能调宽度的原生 caret。
+   --accent 在浅色/暗色各有一档对比色，一套规则覆盖两个主题；
+   位置由 RichInput 按当前 selection 的 rect 实时更新，fixed 定位不受滚动影响。 */
+.chat-custom-caret {
+  position: fixed;
+  width: 3px;
+  /* 上下两端做成半圆，浅色/暗色主题同一个规则，样式完全一致 */
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 9999;
+  display: none;
+  animation: chatCaretBlink 1.06s step-end infinite;
+}
+
+@keyframes chatCaretBlink {
+  0%, 50% { opacity: 1; }
+  50.01%, 100% { opacity: 0; }
 }
 
 /* 内联胶囊：夹在文字中间的一颗小标签，点标签编辑/预览、点 × 删除。
@@ -4894,6 +4916,138 @@ html.theme-dark .agent-ctx-monitor {
   background: var(--border);
 }
 
+/* 「转为编码会话」应用内目录选择弹窗：portal 到 body，fixed 贴在菜单项右侧 */
+.agent-code-fork-pop {
+  position: fixed;
+  z-index: var(--z-modal);
+  width: 280px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.agent-code-fork-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.agent-code-fork-row {
+  display: flex;
+  gap: 6px;
+}
+
+.agent-code-fork-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.agent-code-fork-input:focus {
+  border-color: var(--border-strong);
+}
+
+.agent-code-fork-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.agent-code-fork-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 2px 2px;
+}
+
+.agent-code-fork-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-code-fork-opt:hover,
+.agent-code-fork-opt.active {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.agent-code-fork-opt-name {
+  flex-shrink: 0;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-code-fork-opt-dir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.agent-code-fork-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.agent-code-fork-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.agent-code-fork-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.agent-code-fork-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg, #fff);
+}
+
+.agent-code-fork-btn:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
 /* 列表行键盘导航（role=option/button + tabIndex）的焦点指示：
    内描边避免溢出到相邻行 */
 .agent-code-chat-item:focus-visible,
@@ -5133,7 +5287,8 @@ html.theme-dark .agent-ctx-monitor {
   box-shadow: var(--shadow-md);
 }
 
-.agent-code-chat.hero-input .chat-input-field:hover:not(:focus-within) {
+/* 暗色主题不写 hover 态：输入框的玻璃反光交给缓慢流动的渐变，鼠标放上去不再提亮 */
+html:not(.theme-dark) .agent-code-chat.hero-input .chat-input-field:hover:not(:focus-within) {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-md);
 }
@@ -9771,7 +9926,7 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
 }
 
 /* ═══ 输入框超长折叠 chip ═══
-   内容高度超过折叠上限（INPUT_FOLD_CAP ≈ 3 行）后，chips 行出现一枚「已折叠 N 行」
+   内容高度超过折叠上限（INPUT_FOLD_CAP ≈ 6 行）后，chips 行出现一枚「已折叠 N 行」
    小胶囊，样式与「引用」胶囊一致（同一套中性 tint，随主题走）：图标 + 标签 +
    × 移除 + 悬停浮出内容预览；chip 里的内容发送时拼回正文。 */
 .agent-code-view .chat-input-fold-chip {
@@ -9916,6 +10071,8 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
 /* 输入字段容器：一个统一的框，垂直三层——①状态栏（顶）/ ②输入区+发送（中）/ ③目录·模型按钮（底）。 */
 .agent-code-view .chat-input-field {
   position: relative;
+  /* 建立层叠上下文：让 z-index:-1 的流体画布垫在内容下方、背景上方 */
+  isolation: isolate;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -9927,6 +10084,50 @@ html.theme-dark .agent-code-view .chat-messages .user-msg-chip[data-kind="code"]
   background: var(--bg);
   transition: border-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
 }
+
+/* 暗色主题：静态边框 + 画布里的流体光斑。
+   流体由 ChatFluidCanvas 逐帧模拟：大球撞墙反弹、彼此弹性碰撞，光晕叠加成一团流动的液体；
+   这里只负责静态外观——左侧压暗罩保护状态栏白字、唯一一圈边框、唯一底色，不写 hover。
+   :not(.dragover) 排除拖拽态，保留原有虚线高亮反馈。 */
+html.theme-dark .agent-code-view .chat-input-field:not(.dragover) {
+  border: 1px solid transparent;
+  background:
+    /* 左上角淡白光：常亮，比右下角那一档淡很多 */
+    radial-gradient(24% 66% at 0% 0%, rgba(255, 255, 255, .13), transparent 72%) border-box,
+    /* 静态左侧压暗罩（画布在它上面绘制，但白字在更上层） */
+    linear-gradient(90deg, rgba(0, 0, 0, .42), transparent 46%) border-box,
+    /* 唯一的一圈边框：压低白端，让位给流体 */
+    linear-gradient(135deg, rgba(255, 255, 255, .26) 0%, rgba(255, 255, 255, .07) 34%, rgba(0, 0, 0, .26) 68%, rgba(255, 255, 255, .34) 100%) border-box,
+    linear-gradient(155deg, #30333a 0%, var(--bg) 100%) border-box;
+  background-clip: border-box, border-box, border-box, border-box;
+  background-origin: border-box, border-box, border-box, border-box;
+  box-shadow:
+    inset 0 0 18px rgba(255, 255, 255, .035),
+    inset 0 -12px 22px -12px rgba(0, 0, 0, .40),
+    0 2px 4px rgba(0, 0, 0, .30),
+    0 10px 24px -8px rgba(0, 0, 0, .44);
+}
+
+/* 流体画布：铺满字段、用 z-index:-1 垫在文字/按钮下方（字段已 isolation:isolate）。
+   canvas 每帧清成透明，只画柔光，不接收指针事件。 */
+.chat-fluid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  /* 字段本身不能有 overflow:hidden（会裁掉模型/斜杠等上弹浮层），
+     所以只裁剪画布：让光晕严格待在圆角内。 */
+  clip-path: inset(0 round 10px);
+}
+
+.agent-code-chat.hero-input .chat-fluid-canvas {
+  clip-path: inset(0 round 16px);
+}
+
+/* 这里刻意不写 :hover：暗色主题下鼠标放上去保持原样 */
 
 /* ② 中间输入区：文本换行容器 + 发送按钮（右侧底对齐） */
 .agent-code-view .chat-input-mid {
@@ -10776,6 +10977,19 @@ html.theme-dark .agent-img-pill {
   display: flex;
 }
 
+/* 输入框高度动画容器：只过渡外层 height，编辑器本体高度由 JS 瞬时落定并底对齐（RichInput.resize）。
+   底对齐让文字在外框顶边伸缩时保持静止，不移动、不被逐帧重排，避免长高时文字闪烁；
+   overflow:hidden 把多出来的部分裁在容器内。刻意不加 transform/filter，fixed 自定义光标不被裁剪。
+   align-items:flex-end 同时避免测量时 height:auto 被 flex 拉伸到容器旧高度，保证删字能缩回。 */
+.chat-input-grow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  transition: height 160ms cubic-bezier(.25, .8, .25, 1);
+}
+
 /* 全屏预览层：fixed 定位，点任意处关闭（Esc 由消息行的键盘处理兜底不了，故只做点击关闭） */
 /* 遮罩用「浅色渐变蒙版」而不是黑色半透明：截图本身多为浅底，
    压在黑底上反差过大、边缘像被挖掉一块；白色渐变保留一点透明度做蒙版层次，
@@ -11133,6 +11347,8 @@ html.theme-dark .user-msg-lightbox {
 
   min-height: 24px;
   overflow-y: auto;
+  /* 高度由 JS 按 scrollHeight 直接落定 px（见 RichInput.resize），本体不做高度过渡：
+     过渡中自定义光标会按旧底边滚动文字。平滑长高动画在外层 .chat-input-grow 上。 */
 }
 
 .agent-code-view .chat-input::placeholder {
@@ -14657,7 +14873,7 @@ html.theme-dark .user-msg-lightbox {
    · 排除 .agent-code-chat-item / .agent-code-session-item / .agent-code-project-item：
      它们自带 1.5px 内描边（2761 行，内描边是为了不溢出到相邻行），不排掉会被这条盖成外环。 */
 /* 侧栏列表已 portal 到导航栏里（.sidebar-agent-slot），所以两个容器都要覆盖，否则键盘焦点环丢失 */
-:is(.agent-code-view, .sidebar-agent-slot) :where(button, a[href], input, textarea, select, [role="tab"], [role="menuitem"], [role="button"], [role="option"]):focus-visible:not(:where(.agent-ctx-inline, .chat-input, .agent-msg-edit-area, .agent-ask-question-other-input, .agent-terminal-cwd-input, .agent-code-sidebar-filter-input, .file-tree-rename-input, .agent-file-picker-search, .agent-code-chat-item, .agent-code-session-item, .agent-code-project-item)) {
+:is(.agent-code-view, .sidebar-agent-slot) :where(button, a[href], input, textarea, select, [role="tab"], [role="menuitem"], [role="button"], [role="option"]):focus-visible:not(:where(.agent-ctx-inline, .chat-input, .agent-browser-urlbar-input, .agent-prompt-textarea, .agent-code-fork-input, .agent-msg-edit-area, .agent-ask-question-other-input, .agent-terminal-cwd-input, .agent-code-sidebar-filter-input, .file-tree-rename-input, .agent-file-picker-search, .agent-code-chat-item, .agent-code-session-item, .agent-code-project-item)) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

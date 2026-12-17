@@ -16,7 +16,8 @@ import { Bot, Bug } from 'lucide-react'
 import { CodeIcon, GitBranchIcon, GlobeIcon, BrainIcon, BookOpenIcon, FileTextIcon } from '@animateicons/react/lucide'
 import { notify } from '../../../store/notificationStore'
 import { formatAnnotations } from '../../AgentBrowser'
-import type { AgentMode, CardState } from '../../../../../shared/types'
+import type { AgentMode, Attachment, CardState } from '../../../../../shared/types'
+import type { ChipKind } from '../agent-input/RichInput'
 import type { useAgentProjects } from './useAgentProjects'
 import type { useAgentUiState } from './useAgentUiState'
 import type { useAgentPreviewTabs } from './useAgentPreviewTabs'
@@ -33,7 +34,7 @@ export function useAgentModals({
   loading: boolean
   apiBaseUrl: string | null
   runningCard: CardState | undefined
-  handleSend: (overrideText?: string) => void
+  handleSend: (overrideText?: string, overrideAttachments?: Attachment[], packedHint?: string, overrideChip?: { text: string; label: string; kind?: ChipKind }) => void
 }) {
   const { activeProject, activeProjectId, updateProject } = projectsDomain
   const {
@@ -99,16 +100,17 @@ export function useAgentModals({
 
   // ── UI 注释的「发送」动作（注入/开关/清空/删除与推送 effect 已抽至
   // agent-code/hooks/useAgentPreviewTabs.ts）──
-  // UI 注释发送（浏览器注释面板）：模型已启动直接发送，否则填入输入框待手动发送
-  const sendAnnotationsToAgent = useCallback((text: string) => {
+  // UI 注释发送：整段注释以胶囊消息直接发给 Agent（会话气泡里也是胶囊，悬停预览全文）；
+  // 模型未启动时把同一段内容作为胶囊插进输入框，待手动发送。
+  const sendAnnotationsToAgent = useCallback((text: string, label = 'UI 注释') => {
     if (loading || !apiBaseUrl || !runningCard) {
-      setInput(text)
+      inputDomain.editorRef.current?.insertChip(text, 'code', `annot-${Date.now()}`, label)
       notify('模型未启动，UI 注释已填入输入框', 'info')
       return
     }
-    handleSend(text)
+    handleSend(undefined, undefined, undefined, { text, label, kind: 'code' })
     notify('UI 注释已发送给 Agent', 'success')
-  }, [loading, apiBaseUrl, runningCard, handleSend, notify])
+  }, [loading, apiBaseUrl, runningCard, handleSend, notify, inputDomain.editorRef])
 
   // HTML 预览注释发送：发送后清空宿主面板 + 页面内角标（卡片消失，内容已在会话可复查）
   const sendHtmlAnnotations = useCallback(() => {

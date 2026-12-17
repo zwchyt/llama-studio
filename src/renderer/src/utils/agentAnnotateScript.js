@@ -19,6 +19,24 @@
   const DEFAULT_COLOR = '#f59e0b'
   const MODE_LABEL = { element: '元素', area: '区域', multi: '多选', text: '文本' }
   const THEME_BG = 'rgba(24, 26, 31, 0.96)'
+  // 宿主界面主题对应的配色：面板 / 输入框 / 按钮跟随应用浅色、暗色主题切换
+  const PALETTE = {
+    dark: {
+      bg: 'rgba(24, 26, 31, 0.96)', text: '#e5e7eb', muted: '#9ca3af',
+      border: 'rgba(255,255,255,.14)', inputBg: 'rgba(255,255,255,.06)', inputBorder: 'rgba(255,255,255,.16)',
+      cancelBg: 'rgba(255,255,255,.08)', cancelColor: '#cbd5e1',
+      btnBg: '#f59e0b', btnColor: '#1a1a1a', shadow: '0 4px 24px rgba(0,0,0,.4)',
+      kind: '#22c55e', selector: '#f59e0b', comp: '#93c5fd',
+    },
+    light: {
+      bg: '#ffffff', text: '#1f2328', muted: '#6b7280',
+      border: 'rgba(15,23,42,.14)', inputBg: '#ffffff', inputBorder: 'rgba(15,23,42,.18)',
+      cancelBg: '#f3f4f6', cancelColor: '#4b5563',
+      btnBg: '#0a0a0a', btnColor: '#ffffff', shadow: '0 8px 28px rgba(15,23,42,.16)',
+      kind: '#16a34a', selector: '#b45309', comp: '#2563eb',
+    },
+  }
+  let theme = 'light'
   const STORAGE_KEY = 'agentAnnotate:v1'
 
   // ── 设置（localStorage 持久化，7 天有效）──
@@ -482,9 +500,37 @@
     border: 'none', background: '#f59e0b', color: '#1a1a1a',
     font: '600 11px system-ui, sans-serif', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer',
   })
-  btnAdd.textContent = '添加注释'
+  btnAdd.textContent = '发送给 Agent'
   panelActions.append(btnCancel, btnAdd)
   panel.append(panelKind, panelDetail, panelSelector, panelComponent, panelStyles, panelTextarea, panelActions)
+
+  // 跟随宿主主题换肤：面板、输入框、按钮、悬停提示都按当前主题着色
+  const applyTheme = (t) => {
+    theme = t === 'dark' ? 'dark' : 'light'
+    const p = PALETTE[theme]
+    panel.style.background = p.bg
+    panel.style.borderColor = p.border
+    panel.style.color = p.text
+    panel.style.boxShadow = p.shadow
+    panelKind.style.color = p.kind
+    panelDetail.style.color = p.muted
+    panelSelector.style.color = p.selector
+    panelComponent.style.color = p.comp
+    panelStyles.style.color = p.muted
+    panelTextarea.style.background = p.inputBg
+    panelTextarea.style.borderColor = p.inputBorder
+    panelTextarea.style.color = p.text
+    btnCancel.style.background = p.cancelBg
+    btnCancel.style.color = p.cancelColor
+    btnAdd.style.background = p.btnBg
+    btnAdd.style.color = p.btnColor
+    tooltip.style.background = p.bg
+    tooltip.style.color = p.text
+    tooltip.style.border = '1px solid ' + p.border
+    toastEl.style.background = p.bg
+    toastEl.style.color = p.text
+  }
+  applyTheme('light')
 
   document.documentElement.appendChild(tooltip)
   document.documentElement.appendChild(toastEl)
@@ -934,11 +980,11 @@
   const activate = () => {
     active = true
     bindEvents()
-    toolbar.style.display = 'flex'
-    // 初始高亮：仅当前模式按钮（单选池）；上次处于检查模式则点亮「标记」
+    // 不弹出「UI 注释」工具面板：宿主按钮点击即直接进入元素选择模式
+    toolbar.style.display = 'none'
+    mode = 'element'
+    clearHover(); clearPin(); clearPanel()
     clearAllActive()
-    if (mode === 'inspect') setBtnVisual(tbMarkers, true)
-    else setBtnVisual(tbMode[mode] || tbMode.element, true)
     renderMarkers()
     sync()
   }
@@ -956,6 +1002,16 @@
 
   // ── 事件绑定：仅在注释模式激活时绑定、退出时解绑 ──
   // 未激活时 iframe 内零监听器（零事件开销），排除注入本身对页面性能的影响。
+  // 注释模式激活时拦截 click / 跳转类事件：mousedown 的 preventDefault 拦不住链接导航，
+  // 链接/按钮/表单是在 click（或 submit）阶段跳转的，必须在捕获阶段截断，
+  // 否则点选元素的同时页面会跳走。
+  const onBlockNavigation = (e) => {
+    if (!active) return
+    if (isUI(e.target)) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation()
+  }
   const bindEvents = () => {
     document.addEventListener('mousemove', onMouseMove, true)
     document.addEventListener('mousedown', onMouseDown, true)
@@ -964,6 +1020,10 @@
     document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onResize)
     document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('click', onBlockNavigation, true)
+    document.addEventListener('auxclick', onBlockNavigation, true)
+    document.addEventListener('dblclick', onBlockNavigation, true)
+    document.addEventListener('submit', onBlockNavigation, true)
   }
   const unbindEvents = () => {
     document.removeEventListener('mousemove', onMouseMove, true)
@@ -973,6 +1033,10 @@
     document.removeEventListener('scroll', onScroll, true)
     window.removeEventListener('resize', onResize)
     document.removeEventListener('keydown', onKeyDown, true)
+    document.removeEventListener('click', onBlockNavigation, true)
+    document.removeEventListener('auxclick', onBlockNavigation, true)
+    document.removeEventListener('dblclick', onBlockNavigation, true)
+    document.removeEventListener('submit', onBlockNavigation, true)
   }
 
   // ── 恢复本页历史注释（7 天内，刷新/重开保留）──
@@ -995,6 +1059,7 @@
     activate,
     deactivate,
     setMode,
+    setTheme: (t) => applyTheme(t),
     clear: () => { annotations = []; clearMulti(); renderMarkers(); sync() },
     removeById: (id) => { annotations = annotations.filter(a => a.id !== id); renderMarkers(); sync() },
     count: () => annotations.length,

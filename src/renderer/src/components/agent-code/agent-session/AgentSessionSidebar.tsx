@@ -118,8 +118,8 @@ export type AgentSessionSidebarProps = {
   setActiveSessionId: (v: string) => void
   /** 在当前模式新建会话（通用 → 通用工作区；编码 → 活动项目） */
   createSessionInCurrentMode: () => void
-  /** 通用 → 编码：基于某条聊天新建编码会话（复制上下文，原聊天保留） */
-  forkChatToCode: (sessId: string) => void
+  /** 通用 → 编码：基于某条聊天新建编码会话（复制上下文，原聊天保留）；dir 为应用内弹窗选定的目录 */
+  forkChatToCode: (sessId: string, dir?: string) => void
   // ── 编码模式专属：项目操作 ──
   projectWrapRefs: React.RefObject<Map<string, HTMLDivElement | null>>
   createProject: () => void
@@ -302,6 +302,42 @@ export function AgentSessionSidebar({
       document.removeEventListener('keydown', close)
     }
   }, [rowMenuId])
+  // 「转为编码会话」的应用内目录选择小弹窗：贴在菜单项右侧，不弹系统文件管理器
+  const [forkPop, setForkPop] = useState<{ sessId: string; left: number; top: number } | null>(null)
+  const [forkDir, setForkDir] = useState('')
+  const forkPopRef = useRef<HTMLDivElement | null>(null)
+  const openForkPop = (sessId: string, r: DOMRect) => {
+    const W = 280, H = 220
+    let left = r.right + 8
+    if (left + W > window.innerWidth - 8) left = Math.max(8, r.left - W - 8)
+    setForkDir('')
+    setForkPop({ sessId, left, top: Math.max(8, Math.min(r.top, window.innerHeight - H - 8)) })
+  }
+  const confirmFork = () => {
+    if (!forkPop) return
+    const dir = forkDir.trim()
+    if (!dir) return
+    const sid = forkPop.sessId
+    setForkPop(null)
+    forkChatToCode(sid, dir)
+  }
+  useEffect(() => {
+    if (!forkPop) return
+    const close = (e: Event) => {
+      if (e.type === 'keydown') {
+        if ((e as KeyboardEvent).key === 'Escape') setForkPop(null)
+        return
+      }
+      if (forkPopRef.current?.contains(e.target as Node)) return
+      setForkPop(null)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [forkPop])
 
   const q = filter.trim().toLowerCase()
   // 会话 id → 最后活跃时间戳。sessionLastActive 要倒扫消息数组，而它在一帧里被用到很多次
@@ -338,6 +374,62 @@ export function AgentSessionSidebar({
   return (
     <div className="agent-code-sidebar">
       {tipNode}
+      {/* 「转为编码会话」应用内目录选择弹窗：贴在菜单项右侧，可选已有项目目录或手动输入 */}
+      {forkPop && createPortal(
+        <div
+          ref={forkPopRef}
+          className="agent-code-fork-pop"
+          style={{ left: forkPop.left, top: forkPop.top }}
+          onClick={e => e.stopPropagation()}
+          onKeyDown={e => {
+            if (e.key === 'Escape') { e.stopPropagation(); setForkPop(null) }
+            if (e.key === 'Enter' && e.target instanceof HTMLInputElement) { e.preventDefault(); confirmFork() }
+          }}
+        >
+          <div className="agent-code-fork-title">转为编码会话</div>
+          <div className="agent-code-fork-row">
+            <input
+              className="agent-code-fork-input"
+              autoFocus
+              value={forkDir}
+              onChange={e => setForkDir(e.target.value)}
+              placeholder="输入项目目录路径"
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              className="agent-code-fork-btn"
+              onClick={() => {
+                window.api.selectDirectory()
+                  .then(r => { if (r?.path) setForkDir(r.path) })
+                  .catch(() => {})
+              }}
+            >浏览…</button>
+          </div>
+          {codeProjects.length > 0 && (
+            <div className="agent-code-fork-list">
+              <div className="agent-code-fork-hint">选择已有项目</div>
+              {codeProjects.map(p => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`agent-code-fork-opt${forkDir === p.workspaceDir ? ' active' : ''}`}
+                  onClick={() => setForkDir(p.workspaceDir)}
+                >
+                  <FolderIcon size={12} />
+                  <span className="agent-code-fork-opt-name">{p.title}</span>
+                  <span className="agent-code-fork-opt-dir">{p.workspaceDir}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="agent-code-fork-actions">
+            <button type="button" className="agent-code-fork-btn" onClick={() => setForkPop(null)}>取消</button>
+            <button type="button" className="agent-code-fork-btn primary" disabled={!forkDir.trim()} onClick={confirmFork}>确认</button>
+          </div>
+        </div>,
+        document.body,
+      )}
       {mode === 'chat' ? (
         /* ── 通用模式：轻量聊天历史，没有项目层级 ── */
         <>
@@ -394,8 +486,13 @@ export function AgentSessionSidebar({
                     ><EllipsisIcon size={13} /></button>
                     {rowMenuId === s.id && (
                       <RowMenu pos={rowMenuPos} menuRef={rowMenuRef}>
-                        {/* 单向转换：复制本聊天的上下文，新建一条编码会话；原聊天原样保留 */}
-                        <li role="menuitem" className="agent-code-proj-menu-item" onClick={() => { setRowMenuId(null); forkChatToCode(s.id) }}>
+                        {/* 单向转换：复制本聊天的上下文，新建一条编码会话；原聊天原样保留。
+                            点它不直接弹系统目录框，而是在右侧弹出应用内目录选择/输入小弹窗 */}
+                        <li role="menuitem" className="agent-code-proj-menu-item" onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect()
+                          setRowMenuId(null)
+                          openForkPop(s.id, rect)
+                        }}>
                           <CodeIcon size={12} />转为编码会话
                         </li>
                         <li role="menuitem" className="agent-code-proj-menu-item" onClick={() => { setRowMenuId(null); exportSession(s.id) }}>

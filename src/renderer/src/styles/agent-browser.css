@@ -105,7 +105,8 @@
 }
 
 .agent-browser-urlbar:focus-within {
-  border-color: var(--accent);
+  /* 聚焦提色不用纯 --accent：浅色主题下它是近黑，整圈圆角边框会变成黑边 */
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
 }
 
 .agent-browser-urlbar-icon {

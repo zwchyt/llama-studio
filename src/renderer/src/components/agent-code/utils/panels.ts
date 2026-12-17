@@ -11,6 +11,9 @@ import type { PanelView } from '../hooks/useAgentUiState'
 // 展示顺序，与 PANEL_SHORTCUT 的 F1~F6 一一对应（标签条、「+」菜单、选择界面共用）
 export const PANEL_ORDER: PanelView[] = ['files', 'diff', 'terminal', 'browser', 'preview', 'context']
 
+// 聊天模式（通用模式）没有文件树/变更/终端，右侧面板保留浏览器、预览与上下文
+export const CHAT_PANEL_ORDER: PanelView[] = PANEL_ORDER.filter(v => v === 'browser' || v === 'preview' || v === 'context')
+
 export const PANEL_LABEL: Record<PanelView, string> = {
   files: '文件树', preview: '预览', diff: '变更', terminal: '终端', browser: '浏览器', context: '上下文',
 }

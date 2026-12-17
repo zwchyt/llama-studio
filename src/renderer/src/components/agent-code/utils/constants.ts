@@ -8,9 +8,10 @@
 // 「写入中」徽标一闪而过肉眼不可见；结束时不足该时长会延迟置 done，保证状态可见。
 export const MIN_EXEC_DISPLAY_MS = 400
 
-// 输入框折叠：内容高度超过上限（≈3 行）即视为超长——输入中保持紧凑内部滚动，
-// 失焦后整个输入框收成「已折叠 N 行」胶囊，点击展开到 55vh 编辑
-export const INPUT_FOLD_CAP = 63
+// 输入框折叠：内容高度超过上限（≈6 行）即视为超长——输入中保持紧凑内部滚动，
+// 失焦后整个输入框收成「已折叠 N 行」胶囊，点击展开到 55vh 编辑。
+// 13px 字号 × 1.5 行高 = 19.5px/行，6 行 = 117px + padding 2px×2 = 121px。
+export const INPUT_FOLD_CAP = 121
 
 // Git 变更面板以「特殊预览标签」形式复用预览区；此哨兵路径标识该标签。
 export const GIT_DIFF_TAB = '__agent_git_changes__'

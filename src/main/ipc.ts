@@ -4829,8 +4829,8 @@ export function registerIpcHandlers(): void {
       try {
         return await runNvidiaSmi(smiPath, [`--query-gpu=${EXT_GPU_FIELDS}`, fmt])
       } catch {
+        // 老驱动不支持扩展字段：静默回落核心读数，不在控制台刷警告
         gpuExtUnsupported = true
-        console.warn('[gpu] 本机 nvidia-smi 不支持扩展字段，回落核心读数（风扇/时钟/PCIe 将不显示）')
       }
     }
     return runNvidiaSmi(smiPath, [`--query-gpu=${CORE_GPU_FIELDS}`, fmt])
