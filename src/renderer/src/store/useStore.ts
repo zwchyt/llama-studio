@@ -2,6 +2,7 @@ import { createWithEqualityFn } from 'zustand/traditional'
 import type { AgentMessage, AgentMode, AgentProject } from '../../../shared/types'
 import { shallow } from 'zustand/shallow'
 import type { Template, BackendVersion, CommandsSchema, ReleaseInfo, AppUpdateInfo, RunningStatus, ModelMetrics, SystemMetrics, ModelDownloadPhase, HfDownloadPhase, ModelEndpoint } from '../../../shared/types'
+import { applySilkTheme, defaultSilkValue, NO_BACKGROUND_VALUE, SILK_VALUE_PREFIX, silkThemeOf } from '../themes/silkThemes'
 interface CardState {
   template: Template
   status: RunningStatus
@@ -296,12 +297,13 @@ interface AppStore {
   // ── 参数弹窗悬停提示框 ──
   paramTooltipEnabled: boolean
   setParamTooltipEnabled: (v: boolean) => void
-  // ── 界面背景图 ──
-  // 图库就是项目里的 src/renderer/public/backgrounds 目录（目录入库、图片 .gitignore 排除），
-  // 所以这里只存文件名；原图字节按需找主进程回读成 data URL。
-  /** 当前背景图文件名；null = 不用图，界面回到纯色 */
+  // ── 界面背景 ──
+  // 两种来源：内置 Tender Silk 主题（值为 silk:<id>）与图片目录里的文件名。
+  // 图片库是项目里的 src/renderer/public/backgrounds 目录（目录入库、图片 .gitignore 排除），
+  // 原图字节按需找主进程回读成 data URL。未选过时默认走内置 Glacier Rose 主题。
+  /** 当前选择：silk:<id> 内置主题 / 图片文件名 / null = 明确选择无背景 */
   backgroundImage: string | null
-  /** 该文件的原图 data URL（只在内存，不持久化），铺在 .app 根节点上 */
+  /** 图片背景的原图 data URL（只在内存，不持久化），铺在 .app 根节点上；内置主题为 null */
   backgroundUrl: string | null
   /** 面板透出程度 0–100：0 = 面板实心（等于看不出背景），100 = 面板最透 */
   backgroundStrength: number
@@ -822,9 +824,17 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
     try { localStorage.setItem('paramTooltipEnabled', String(v)) } catch { /* ignore */ }
     window.api?.setUiSetting('paramTooltipEnabled', v)
   },
-  // ── 界面背景图（localStorage 持久化，与 ttsRate / ttsEdgeVoice 同一套）──
+  // ── 界面背景（localStorage 持久化，与 ttsRate / ttsEdgeVoice 同一套）──
   backgroundImage: (() => {
-    try { return localStorage.getItem('backgroundImage') || null } catch { return null }
+    try {
+      const raw = localStorage.getItem('backgroundImage')
+      // 没写过这个键＝从未选过：给默认内置主题；写了哨兵或空串＝明确无背景
+      if (raw === null) return defaultSilkValue()
+      if (raw === NO_BACKGROUND_VALUE || raw === '') return null
+      // 旧版本存下的内置主题标识若已失效，回落到默认主题而不是空白
+      if (raw.startsWith(SILK_VALUE_PREFIX)) return silkThemeOf(raw) ? raw : defaultSilkValue()
+      return raw
+    } catch { return defaultSilkValue() }
   })(),
   backgroundUrl: null,
   // 默认 45：面板透出约七成实、图看得见又不压字（0 = 面板全实心，等于没开）
@@ -832,12 +842,14 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
     try { const v = parseFloat(localStorage.getItem('backgroundStrength') || ''); return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 45 } catch { return 45 }
   })(),
   setBackgroundImage: (name) => {
-    // 同一张图重复点不再回读：原图是整张 data URL，白跑一次是几 MB 的 IPC
+    // 同一张图/同一套主题重复点不再回读：原图是整张 data URL，白跑一次是几 MB 的 IPC
     if (name === get().backgroundImage) return
     set({ backgroundImage: name })
+    // 根节点主题类与四色变量同步切换，避免界面先按旧配色或默认灰底闪一帧
+    applySilkTheme(silkThemeOf(name))
     try {
-      if (name) localStorage.setItem('backgroundImage', name)
-      else localStorage.removeItem('backgroundImage')
+      // null 也要落一个标记，否则下次启动会被当成「从未选过」而套回默认主题
+      localStorage.setItem('backgroundImage', name ?? NO_BACKGROUND_VALUE)
     } catch { /* ignore */ }
     void get().loadBackgroundImage()
   },
@@ -848,13 +860,16 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
   },
   loadBackgroundImage: async () => {
     const name = get().backgroundImage
-    if (!name) { set({ backgroundUrl: null }); return }
+    // 无背景或内置渐变主题都不需要回读图片字节，顺手清掉上一张图的 data URL
+    if (!name || silkThemeOf(name)) { set({ backgroundUrl: null }); return }
     try {
       const r = await window.api?.getBackgroundImage(name)
+      // 回读期间又切走了（换成别的图或内置主题）：旧结果不能覆盖新选择
+      if (get().backgroundImage !== name) return
       set({ backgroundUrl: r?.success && r.dataUrl ? r.dataUrl : null })
     } catch {
       // IPC 失败留纯色：原来这里 void 掉一个没 catch 的 async，读图一断就静默什么都不发生
-      set({ backgroundUrl: null })
+      if (get().backgroundImage === name) set({ backgroundUrl: null })
     }
   },
   // ── 从主进程同步 UI 设置（覆盖 localStorage 的陈旧值）──
@@ -899,3 +914,6 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
   chatSidebarCurrentCollapsed: false,
   setChatSidebarCurrentCollapsed: (v) => set({ chatSidebarCurrentCollapsed: v }),
 }), shallow)
+
+// 模块加载时就把内置主题同步到根节点：首帧直接是默认配色，不先闪一下中性灰底
+applySilkTheme(silkThemeOf(useStore.getState().backgroundImage))

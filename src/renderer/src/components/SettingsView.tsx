@@ -10,6 +10,7 @@ import FontSelector from './FontSelector'
 // 音色下拉改用项目统一的自定义下拉组件（不再用原生 <select>，避免系统原生弹层样式）
 import CustomSelect from './CustomSelect'
 import { useBubbleTip } from './useBubbleTip'
+import { SILK_THEMES, silkGradientCss, silkThemeOf, silkValueOf } from '../themes/silkThemes'
 import '../styles/settings.css'
 
 const NOTIF_KEY = 'llama_studio_update_notify'
@@ -82,8 +83,9 @@ export default function SettingsView() {
       setBgImages(list)
       // 正在用的那张被从文件管理器里删掉了：立刻摘下来回纯色，否则界面还在铺一张
       // 已经不存在的图，而且要等切走再切回本页重挂载才反应过来。
+      // 内置主题不是图片文件名，不参与这个检查。
       const cur = useStore.getState().backgroundImage
-      if (cur && !list.includes(cur)) setBackgroundImage(null)
+      if (cur && !silkThemeOf(cur) && !list.includes(cur)) setBackgroundImage(null)
     }).catch((e) => console.error('[listBackgrounds]', e))
   }
   useEffect(() => {
@@ -401,11 +403,37 @@ export default function SettingsView() {
         <div className="settings-section-title"><ImageIcon /> 界面背景</div>
         <div className="st-block">
           <p className="st-desc">
-            选一张图铺在界面背后，点缩略图即可切换；选「无背景」回到纯色。
+            选一套内置渐变主题或一张图片铺在界面背后，点缩略图即可切换；选「无背景」回到纯色。默认使用 Glacier Rose。
           </p>
           <p className="st-note">
-            背景图只在浅色主题下显示，深色主题会自动隐藏。
+            内置主题与背景图只在浅色主题下显示，深色主题会自动隐藏。
           </p>
+          <p className="st-desc st-desc--sm st-bg-group-title">内置主题 · Tender Silk</p>
+          <div className="st-bg-grid">
+            {SILK_THEMES.map(theme => {
+              const value = silkValueOf(theme.id)
+              const selected = backgroundImage === value
+              return (
+                <div className="st-bg-card" key={theme.id}>
+                  <button
+                    type="button"
+                    className={`st-bg-pick${selected ? ' selected' : ''}`}
+                    onClick={() => setBackgroundImage(value)}
+                    {...tip(`${theme.name} · Tender Silk ${theme.order}/10`)}
+                    aria-pressed={selected}
+                  >
+                    <span
+                      className="st-bg-frame st-bg-frame--silk"
+                      style={{ backgroundImage: silkGradientCss(theme.colors) }}
+                    />
+                    <span className="st-bg-card-name">{theme.name}</span>
+                  </button>
+                  {selected && <span className="st-bg-card-check">✓</span>}
+                </div>
+              )
+            })}
+          </div>
+          <p className="st-desc st-desc--sm st-bg-group-title">图片背景</p>
           <p className="st-desc st-desc--sm">
             图片放在目录 <code>{bgDirDisplay}</code>，会自动出现在下方列表；缩略图左上角「×」可删除该图。
           </p>

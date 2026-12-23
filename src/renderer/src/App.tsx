@@ -14,6 +14,7 @@ import TitleBar from './components/TitleBar'
 import { GROUPED_VIEWS, navKeyOf, type ViewKey } from './utils/navConfig'
 import { renderViewComponent, loadViewChunk } from './views/viewRegistry'
 import ThemeToggle from './components/ThemeToggle'
+import { silkThemeOf } from './themes/silkThemes'
 import './styles/titlebar.css'
 import './styles/app-background.css'
 import { buildDefaultTemplate } from './utils/defaultTemplate'
@@ -182,9 +183,12 @@ function AppMain() {
       window.clearTimeout(t)
     }
   }, [])
-  // 背景图：有图才给根节点加类与变量（无图时一切照旧，不给全局样式加任何负担）
+  // 界面背景：内置渐变主题或图片背景有其一才给根节点加类与变量（无背景时一切照旧）
+  const backgroundImage = useStore(s => s.backgroundImage)
   const backgroundUrl = useStore(s => s.backgroundUrl)
   const backgroundStrength = useStore(s => s.backgroundStrength)
+  const silkTheme = silkThemeOf(backgroundImage)
+  const hasBackground = !!(silkTheme || backgroundUrl)
   const showCreateModal = useStore(s => s.showCreateModal)
   const activeBackend = useStore(s => s.activeBackend)
   const setBackends = useStore(s => s.setBackends)
@@ -899,7 +903,7 @@ function AppMain() {
   // 100 封顶。只算一次，两处共用。
   const panelFill = 100 - Math.round(backgroundStrength * 0.9)
   const menuFill = Math.min(100, Math.max(backgroundStrength + 30, panelFill + 10))
-  const bgVars = backgroundUrl ? ({
+  const bgVars = hasBackground ? ({
     '--app-bg-fill': `${panelFill}%`,
     '--app-bg-veil-o': `${(((100 - backgroundStrength) / 100) * 0.5).toFixed(3)}`,
     '--app-menu-fill': `${menuFill}%`
@@ -908,8 +912,8 @@ function AppMain() {
   // 让这些菜单按同一条强度公式取色（CSS 侧只对点名的菜单类生效）。
   useEffect(() => {
     const body = document.body
-    const fill = backgroundUrl ? `${panelFill}%` : ''
-    const menuFillCss = backgroundUrl ? `${menuFill}%` : ''
+    const fill = hasBackground ? `${panelFill}%` : ''
+    const menuFillCss = hasBackground ? `${menuFill}%` : ''
     if (fill) {
       body.style.setProperty('--app-bg-fill', fill)
       body.style.setProperty('--app-menu-fill', menuFillCss)
@@ -924,17 +928,17 @@ function AppMain() {
       body.style.removeProperty('--app-menu-fill')
       body.classList.remove('has-bg')
     }
-  }, [backgroundUrl, backgroundStrength, panelFill, menuFill])
+  }, [hasBackground, backgroundStrength, panelFill, menuFill])
 
   return (
     <>
-      <div className={`app${backgroundUrl ? ' has-bg' : ''}`} style={bgVars}>
-        {/* 背景图是整窗最底一层：图用 img 铺（几 MB 的 data URL 塞进 style 属性不现实），
-          薄纱压在图上，界面所有面板浮在两者之上、靠半透明底色透出。
-          深色主题下由 CSS 把这一层整块 display:none（见 app-background.css）。 */}
-        {backgroundUrl && (
-          <div className="app-bg" aria-hidden="true">
-            <img className="app-bg-img" src={backgroundUrl} alt="" />
+      <div className={`app${hasBackground ? ' has-bg' : ''}`} style={bgVars}>
+        {/* 背景是整窗最底一层：图片用 img 铺（几 MB 的 data URL 塞进 style 属性不现实），
+          内置主题用 CSS 渐变按四色变量铺；薄纱压在上面，界面所有面板浮在两者之上、
+          靠半透明底色透出。深色主题下由 CSS 把这一层整块 display:none（见 app-background.css）。 */}
+        {hasBackground && (
+          <div className={`app-bg${silkTheme ? ' app-bg--silk' : ''}`} aria-hidden="true">
+            {!silkTheme && backgroundUrl && <img className="app-bg-img" src={backgroundUrl} alt="" />}
             <div className="app-bg-veil" />
           </div>
         )}

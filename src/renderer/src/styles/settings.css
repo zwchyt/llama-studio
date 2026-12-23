@@ -492,7 +492,13 @@ html.theme-dark .st-select-panel {
   box-shadow: 0 0 0 4px var(--st-accent-ring), 0 1px 3px rgba(13, 148, 136, .45);
 }
 
-/* ── 界面背景：图库缩略图网格 ── */
+/* ── 界面背景：内置主题与图片库缩略图网格 ── */
+.settings-view .st-bg-group-title {
+  margin-top: 4px;
+  color: var(--text);
+  font-weight: 600;
+}
+
 .settings-view .st-bg-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));

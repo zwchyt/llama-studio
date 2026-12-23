@@ -235,3 +235,64 @@ html:not(.theme-dark) .app.has-bg :is(.agent-code-add-workspace-menu, .file-tree
 html:not(.theme-dark) body.has-bg > :is(.file-tree-ctx-menu, .agent-git-jump) {
   --surface: color-mix(in srgb, var(--surface-solid) var(--app-menu-fill), transparent);
 }
+
+/* ══════════════════════════════════════════════════════════
+   内置 Tender Silk 渐变主题
+   四色变量（--silk-0 底色 / --silk-1 浅晕 / --silk-2 中晕 / --silk-3 深调）由
+   themes/silkThemes.ts 写到根节点；根节点同时挂 .theme-silk。与图片背景共用同一套
+   透写、薄纱与强度滑块，只是图换成按调色板铺的柔和渐变。深色主题下同样不生效。
+   ══════════════════════════════════════════════════════════ */
+
+/* 浅色下的令牌：底色/卡面/文字吃调色板，强调色取深调并压暗一档保小字对比度 */
+html.theme-silk:not(.theme-dark) {
+  --bg: var(--silk-0);
+  --surface: color-mix(in srgb, var(--silk-0) 86%, #ffffff);
+  --surface-hover: color-mix(in srgb, var(--silk-1) 26%, var(--silk-0));
+  --layer-base: color-mix(in srgb, var(--silk-1) 42%, var(--silk-0));
+  --text: color-mix(in srgb, var(--silk-3) 22%, #14121a);
+  --text-secondary: color-mix(in srgb, var(--silk-3) 26%, #3f3b47);
+  /* 渐变加深后底色比之前压暗一档，弱化文字再压深一点，保证默认强度下对比度不降 */
+  --text-muted: color-mix(in srgb, var(--silk-3) 26%, #4f4b58);
+  --accent: color-mix(in srgb, var(--silk-3) 72%, #10121a);
+  --accent-fg: #ffffff;
+  --link: color-mix(in srgb, var(--silk-3) 74%, #10121a);
+  --code-bg: color-mix(in srgb, var(--silk-1) 30%, var(--silk-0));
+  --code-header-bg: color-mix(in srgb, var(--silk-1) 52%, var(--silk-0));
+  --code-border: color-mix(in srgb, var(--silk-3) 20%, transparent);
+  --quote-bg: color-mix(in srgb, var(--silk-1) 32%, var(--silk-0));
+  --table-head-bg: color-mix(in srgb, var(--silk-1) 46%, var(--silk-0));
+  --selection-bg: color-mix(in srgb, var(--silk-3) 24%, transparent);
+}
+
+/* 整窗渐变底：左上留亮区，右上与左下铺浅晕，右侧到右下由中晕过渡到深调，
+   颜色覆盖更满、深调更浓，与设置页缩略图共用同一套公式 */
+html.theme-silk .app-bg--silk {
+  background-color: color-mix(in srgb, var(--silk-1) 38%, var(--silk-0));
+  background-image:
+    radial-gradient(125% 105% at 90% 94%, color-mix(in srgb, var(--silk-3) 84%, var(--silk-2)) 0%, color-mix(in srgb, var(--silk-3) 46%, var(--silk-2)) 38%, transparent 74%),
+    radial-gradient(105% 95% at 86% 16%, color-mix(in srgb, var(--silk-2) 68%, var(--silk-1)) 0%, transparent 64%),
+    radial-gradient(100% 95% at 12% 86%, color-mix(in srgb, var(--silk-1) 86%, var(--silk-2)) 0%, transparent 66%),
+    radial-gradient(88% 82% at 16% 14%, var(--silk-0) 0%, transparent 64%),
+    linear-gradient(132deg, var(--silk-0) 0%, color-mix(in srgb, var(--silk-1) 76%, var(--silk-2)) 44%, var(--silk-2) 78%, color-mix(in srgb, var(--silk-3) 58%, var(--silk-2)) 100%);
+}
+
+/* 内置主题单独减薄白色薄纱，避免把加深后的颜色重新洗淡；图片背景的薄纱保持原样 */
+html.theme-silk .app-bg--silk .app-bg-veil {
+  opacity: calc(var(--app-bg-veil-o, 0.3) * 0.5);
+}
+
+/* 自带写死底色的几个页面：有内置主题时按主题色折算，不落回中性灰白；
+   文字深浅也按主题色微调，抵消背景加深带来的对比度损失 */
+html.theme-silk:not(.theme-dark) .app.has-bg :is(.settings-view, .about-container, .engines-view, .model-folders-view, .model-endpoints-view) {
+  --bg: color-mix(in srgb, var(--bg-solid) var(--app-bg-fill), transparent);
+  --surface: color-mix(in srgb, var(--surface-solid) var(--app-bg-fill), transparent);
+  --text-secondary: color-mix(in srgb, var(--silk-3) 16%, #3f4f66);
+  --text-muted: color-mix(in srgb, var(--silk-3) 16%, #4d5b6e);
+}
+
+/* 边框跟着深调走，替换上面统一的中性半透明深色 */
+html.theme-silk:not(.theme-dark) .app.has-bg,
+html.theme-silk:not(.theme-dark) .app.has-bg :is(.settings-view, .about-container, .engines-view, .model-folders-view, .model-endpoints-view) {
+  --border: color-mix(in srgb, var(--silk-3) 24%, transparent);
+  --border-strong: color-mix(in srgb, var(--silk-3) 38%, transparent);
+}
