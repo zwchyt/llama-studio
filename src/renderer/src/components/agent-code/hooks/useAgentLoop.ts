@@ -117,6 +117,7 @@ export function useAgentLoop({
   appendQueuedUserMsg, queueRemoved, runSlashAction,
   scrollToBottom,
   openPreview,
+  setReqCount, setCumTokens,
 }: {
   /** 项目 / 会话域：useAgentProjects 的完整返回值（本域只消费其中 7 项） */
   projects: ReturnType<typeof useAgentProjects>
@@ -162,6 +163,9 @@ export function useAgentLoop({
   /** 在右侧预览面板打开一个文件（来自 useAgentPreviewTabs）。
       view_image 执行成功时用它把图片自动展开到预览列，让用户同步看到模型正在看的画面。 */
   openPreview?: (path: string, panelMode?: PanelView) => void
+  /** F6 上下文面板：请求数 / 累计 tokens 计数器（来自 useAgentUiState） */
+  setReqCount: React.Dispatch<React.SetStateAction<number>>
+  setCumTokens: React.Dispatch<React.SetStateAction<number>>
 }) {
   const {
     input, setInput, editorRef, chips, setChips,
@@ -288,7 +292,30 @@ export function useAgentLoop({
       const curCard = useStore.getState().cards.find(c => c.status === 'running')
       const endpoint = remoteOfCard(curCard, useStore.getState().modelEndpoints)
       const capsVision = (): boolean => (curCard ? useStore.getState().modelCapabilities[curCard.template.id]?.vision === true : false)
-      let vision = endpoint ? endpoint.vision === true : (capsVision() || hasVisionProjector(curCard?.template.args))
+      // Strata 引擎：直接读它启动时的配置文件（--max-context / --vision），上下文与视觉能力以它为准
+      let strataCfg: { contextWindow?: number; vision?: boolean } | null = null
+      if (endpoint) {
+        try {
+          const sc = await window.api.getStrataConfig(endpoint.modelId)
+          if (sc?.ok) strataCfg = sc
+        } catch { /* 非 Strata 或读不到配置：走后面的探测/手填 */ }
+      }
+      // 远程端点优先向服务端 /v1/models 探测上下文长度与输入模态（Strata 返回 context_length + input_modalities），
+      // 拿不到再退回 Strata 配置文件 / 端点手填
+      let probedCtx = 0
+      let probedVision: boolean | undefined
+      if (endpoint) {
+        try {
+          const p = await window.api.probeEndpoint({ baseUrl: endpoint.baseUrl, api: endpoint.api, apiKey: endpoint.apiKey })
+          if (p?.ok) {
+            if (typeof p.nCtx === 'number' && p.nCtx > 0) probedCtx = p.nCtx
+            if (typeof p.modalities?.vision === 'boolean') probedVision = p.modalities.vision
+          }
+        } catch { /* 探测失败退回手填 */ }
+      }
+      let vision = endpoint
+        ? (probedVision !== undefined ? probedVision : (strataCfg?.vision !== undefined ? strataCfg.vision === true : endpoint.vision === true))
+        : (capsVision() || hasVisionProjector(curCard?.template.args))
       if (!endpoint) {
         try {
           const props = await window.api.getServerProps(opts.port)
@@ -297,8 +324,17 @@ export function useAgentLoop({
       }
       // 本地 n_ctx 拿不到时用 ctxDefault 兜底：预算绝不能是 0 —— 0 会被 worker 端理解成
       // 「不启用兜底裁剪」，恰好把最贫瘠的上下文场景变成没有防线。
-      const ctxN = endpoint?.contextWindow
-        ?? (curCard ? useStore.getState().modelMetrics[curCard.template.id]?.nCtx || 0 : 0)
+      // 上下文窗口优先级：/v1/models 探测到的真实值 > Strata 配置文件 > 端点手填 > 本地 metrics
+      const cfgCtx = strataCfg?.contextWindow && strataCfg.contextWindow > 0 ? strataCfg.contextWindow : 0
+      const ctxN = probedCtx > 0
+        ? probedCtx
+        : cfgCtx > 0
+          ? cfgCtx
+          : (endpoint?.contextWindow ?? (curCard ? useStore.getState().modelMetrics[curCard.template.id]?.nCtx || 0 : 0))
+      // 把真实窗口写进 modelMetrics：上下文统计面板直接显示引擎配置/实测值，而不是 128k 兜底
+      if (ctxN > 0 && curCard) {
+        useStore.getState().updateModelMetric(curCard.template.id, { nCtx: ctxN })
+      }
       const ctxEff = ctxN > 0 ? ctxN : agentConfig.ctxDefault
       const contextBudget = computeContextBudget(ctxN)
       // 报给 pi 的上下文窗口要补上它自己那份不可配置的输出保留（4096，见
@@ -438,6 +474,7 @@ export function useAgentLoop({
       })
     }
     let streamedText = ''
+    let runError: string | null = null
     const toolCalls: NonNullable<AgentMessage['toolCalls']> = []
     // ── 时间线切分（segments）：全程（含流式期间）按「事件到达顺序」构建，
     // 思考/正文增量切分为 think/text 段、工具声明切分为 tools 段（只记 id，构建时从
@@ -491,6 +528,14 @@ export function useAgentLoop({
       for (let i = liveSegs.length - 1; i > lastToolsIdx; i--) {
         const s = liveSegs[i]!
         if (s.kind === 'text' && s.content.trim() !== '') { finalIdx = i; break }
+      }
+      // 兜底：最后一批工具之后没有任何正文（模型停在工具调用 / 最后一轮出错）时，
+      // 退而把最后一个非空正文段当最终正文，避免收起思考链后整条消息空白
+      if (finalIdx < 0) {
+        for (let i = liveSegs.length - 1; i >= 0; i--) {
+          const s = liveSegs[i]!
+          if (s.kind === 'text' && s.content.trim() !== '') { finalIdx = i; break }
+        }
       }
       for (let i = 0; i < liveSegs.length; i++) {
         const s = liveSegs[i]!
@@ -599,6 +644,7 @@ export function useAgentLoop({
       }
     }
     const client = new PiAgentClient({
+      onError: (message) => { runError = message || null },
       onTextDelta: (delta) => {
         appendTextDelta(delta)
         // 状态栏阶段：只有含实际内容的增量才更新（纯文本即「输出中」）
@@ -761,7 +807,21 @@ export function useAgentLoop({
         if (elapsed >= MIN_EXEC_DISPLAY_MS) applyDone()
         else setTimeout(applyDone, MIN_EXEC_DISPLAY_MS - elapsed)
       },
-      onTurnEnd: () => { /* pi 事件不携带需要落地的字段，无需额外处理 */ },
+      onTurnEnd: (info) => {
+        // F6 面板的累计统计：每次 LLM 轮次结束累加请求数与 tokens，并写回会话记录（切会话/重启保留）
+        setReqCount(c => c + 1)
+        setCumTokens(t => t + (info.promptTokens || 0) + (info.completionTokens || 0))
+        try {
+          const cur = useStore.getState().agentProjects.find(pr => pr.id === pid)?.sessions.find(se => se.id === sid)
+          const prev = cur?.stats ?? {}
+          updateSessionInProject(pid, sid, {
+            stats: {
+              requests: (prev.requests ?? 0) + 1,
+              tokens: (prev.tokens ?? 0) + (info.promptTokens || 0) + (info.completionTokens || 0),
+            },
+          })
+        } catch { /* 统计落盘失败不影响对话 */ }
+      },
       // 外部引擎（Strata）没有 /slots + /metrics 轮询通道：速度/token 数从响应 chunk 的
       // timings 直接送到这里，写进 modelMetrics 后消息头部 StreamingBadge 实时刷新。
       onProviderMetrics: (m) => {
@@ -776,6 +836,7 @@ export function useAgentLoop({
         if (typeof m.prefillTokS === 'number' && m.prefillTokS > 0) partial.prefillTokS = m.prefillTokS
         if (typeof m.nDecoded === 'number' && m.nDecoded > 0) partial.nDecoded = m.nDecoded
         if (typeof m.nPromptTokens === 'number' && m.nPromptTokens > 0) partial.nPromptTokens = m.nPromptTokens
+        if (typeof m.nPromptTokensCache === 'number' && m.nPromptTokensCache >= 0) partial.nPromptTokensCache = m.nPromptTokensCache
         if (Object.keys(partial).length > 0) useStore.getState().updateModelMetric(tidNow, partial)
       },
       onEnd: () => {
@@ -875,6 +936,13 @@ export function useAgentLoop({
       closeOpenThink()
       // 整轮结束：按真实时间线给正文段打 final 标记（最后一批工具之后的最后一个非空段）
       finalizeTextSegs()
+      // 模型/服务端错误（如 400）：作为最终正文展示，不再被「(模型未返回内容)」掩盖
+      if (runError) {
+        const errNote = `❌ 模型请求失败：${runError}`
+        for (const s of liveSegs) if (s.kind === 'text') s.final = false
+        liveSegs.push({ kind: 'text', content: errNote, final: true })
+        streamedText = streamedText ? `${streamedText}\n\n${errNote}` : errNote
+      }
       // 定格本轮总耗时：头部时间在流式期间走的是「发出请求 → 现在」的连续墙钟，
       // 完成态若改用「各段定格时长之和」会比它小（不计正文输出、段间重新请求与首字等待），
       // 表现为结束瞬间数字跳变。这里把墙钟定格进消息，完成态显示同一个数。
@@ -903,7 +971,7 @@ export function useAgentLoop({
           }
         } catch { /* 查询失败回退广播值 */ }
       }
-      return { errored: false, aborted: abortRef.current.aborted }
+      return { errored: !!runError, aborted: abortRef.current.aborted }
     } catch (e: any) {
       commit({ content: `发送失败：${e?.message || String(e)}`, modelLabel: modelLabelRef.current, decodedTokens: finalDecoded ?? decodedNow() }, true)
       return { errored: true, aborted: false }

@@ -82,6 +82,8 @@ export type AgentPreviewSlotProps = {
   removeHtmlAnnotation: (id: string) => void
   sendHtmlAnnotations: () => void
   sendAnnotationsToAgent: (text: string, label?: string) => void
+  /** 浏览器选区「引用到输入框」：把选中文字作为引用 chip 填进聊天输入框 */
+  onQuoteToInput?: (text: string, label?: string) => void
   // Git 变更面板
   gitChanges: GitChanges | null
   gitLoading: boolean
@@ -110,7 +112,7 @@ export function AgentPreviewSlot({
   openFileAtLine, addCodeSnippet, insertAtCursor, showRightTab, openPanels, closePanel,
   closeOtherPanels, closePanelsRight, closeAllPanels,
   htmlAnnotateActive, htmlAnnotations, injectHtmlAnnotate, toggleHtmlAnnotate,
-  clearHtmlAnnotations, removeHtmlAnnotation, sendHtmlAnnotations, sendAnnotationsToAgent,
+  clearHtmlAnnotations, removeHtmlAnnotation, sendHtmlAnnotations, sendAnnotationsToAgent, onQuoteToInput,
   gitChanges, gitLoading, gitFocusPath, onGitFocusHandled, refreshGitChanges, onWorkspaceFilesChanged,
   currentBranch, branches, checkoutBranch, contextPanel,
 }: AgentPreviewSlotProps) {
@@ -634,7 +636,7 @@ export function AgentPreviewSlot({
                 <AgentFileTree workspaceDir={activeProject.workspaceDir} onPreviewFile={openPreview} onSendFileName={insertAtCursor} onFilesChanged={onWorkspaceFilesChanged} />
               </div>
               <div className={`agent-browser-wrap ${rightPanelMode === 'browser' ? '' : 'hidden'}`}>
-                <AgentBrowser visible={rightPanelMode === 'browser' && treeOpen} onSendToAgent={sendAnnotationsToAgent} />
+                <AgentBrowser visible={rightPanelMode === 'browser' && treeOpen} onSendToAgent={sendAnnotationsToAgent} onQuoteToInput={onQuoteToInput} />
               </div>
               {terminalMounted && currentView === 'agent-code' && (
                 <div className={`agent-browser-wrap${rightPanelMode === 'terminal' ? '' : ' hidden'}`}>

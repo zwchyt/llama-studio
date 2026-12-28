@@ -292,6 +292,9 @@ interface AppStore {
   // ── 开屏动画 ──
   splashEnabled: boolean
   setSplashEnabled: (v: boolean) => void
+  /** 聊天中链接的打开方式：system = 系统默认浏览器，inapp = 应用内置浏览器面板 */
+  linkOpenMode: 'system' | 'inapp'
+  setLinkOpenMode: (v: 'system' | 'inapp') => void
   // ── Agent Code 工具调用卡片默认展开 ──
   // 已移除：工具卡始终默认收起，由用户逐卡手动展开（无全局批量开关）
   // ── 参数弹窗悬停提示框 ──
@@ -813,6 +816,15 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
     try { localStorage.setItem('splashEnabled', String(v)) } catch { /* ignore */ }
     window.api?.setUiSetting('splashEnabled', v)
   },
+  // ── 聊天链接打开方式（默认系统浏览器）──
+  linkOpenMode: (() => {
+    try { return localStorage.getItem('linkOpenMode') === 'inapp' ? 'inapp' : 'system' } catch { return 'system' }
+  })(),
+  setLinkOpenMode: (v: 'system' | 'inapp') => {
+    set({ linkOpenMode: v })
+    try { localStorage.setItem('linkOpenMode', v) } catch { /* ignore */ }
+    window.api?.setUiSetting('linkOpenMode', v)
+  },
   // ── Agent Code 工具调用卡片默认展开 ──
   // 已移除：工具卡始终默认收起，由用户逐卡手动展开（无全局批量开关）
   // ── 参数弹窗悬停提示框（默认关闭）──
@@ -877,6 +889,10 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
     try {
       const s = await window.api?.getUiSettings()
       if (!s) return
+      if (s.linkOpenMode === 'system' || s.linkOpenMode === 'inapp') {
+        try { localStorage.setItem('linkOpenMode', s.linkOpenMode) } catch { /* ignore */ }
+        set({ linkOpenMode: s.linkOpenMode })
+      }
       if (s.splashEnabled !== undefined) {
         try { localStorage.setItem('splashEnabled', String(s.splashEnabled)) } catch { /* ignore */ }
         set({ splashEnabled: s.splashEnabled })

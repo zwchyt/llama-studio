@@ -6,14 +6,16 @@ import { ipcMain, app, type BrowserWindow } from 'electron'
 import { join } from 'path'
 import type { PiAgentSessionOptions } from './manager'
 import { setTrajectoryRoot, listTrajectories, readTrajectory, clearTrajectory } from './trajectory'
-import { piWorker, setPiWorkerWindow, resolveAsk, resolveApprove, resolveBrowserCommand, disposePiWorker } from './workerClient'
-import { setActiveBrowserGuest, showBrowserPreview, captureBrowser } from '../agentBrowserService'
+import { piWorker, setPiWorkerWindow, registerBrowserNavigateBridge, resolveAsk, resolveApprove, resolveBrowserCommand, disposePiWorker } from './workerClient'
+import { setActiveBrowserGuest, showBrowserPreview, captureBrowser, setBrowserHostWindow, setBrowserPdfView } from '../agentBrowserService'
 import type { BrowserCaptureOptions, BrowserShowInput } from '../../../shared/browserPreview'
 import type { ThinkingLevel } from '../../../shared/types'
 
 /** 注册 pi-agent IPC 通道。win 用于把会话事件/询问/审批推给 renderer。 */
 export function registerPiAgentIpc(win: BrowserWindow): void {
   setPiWorkerWindow(win)
+  setBrowserHostWindow(win)
+  registerBrowserNavigateBridge()
   // 轨迹台账根目录（与 Agent session/traces 同根：打包后 userData，开发时 cwd）
   setTrajectoryRoot(join(app.isPackaged ? app.getPath('userData') : process.cwd(), 'Agent session'))
 
@@ -118,6 +120,11 @@ export function registerPiAgentIpc(win: BrowserWindow): void {
   // 渲染层工具目录（src/renderer/src/tools/Browser*Tool）走的调用口：与 worker 走的
   // 执行器是同一份主进程实现，参数照样在主进程二次校验。
   ipcMain.handle('pi-agent-browser-show', (_e, input: BrowserShowInput) => showBrowserPreview(input))
+  // 渲染层上报 PDF 视图在窗口里的矩形（激活/关闭），供 browser_screenshot 截主窗口裁剪
+  ipcMain.handle('pi-agent-browser-pdf-view', (_e, active: boolean, rect?: { x: number; y: number; w: number; h: number }) => {
+    setBrowserPdfView(active === true, rect)
+    return { success: true }
+  })
   ipcMain.handle('pi-agent-browser-capture', (_e, opts: BrowserCaptureOptions) => captureBrowser({ ...opts, withImage: false }))
 }
 

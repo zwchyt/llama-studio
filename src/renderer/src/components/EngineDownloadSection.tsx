@@ -12,8 +12,8 @@ interface Props {
   repo: string
   /** 引擎显示名（徽标 / 按钮文案），如 TurboQuant / BeeLlama */
   engineLabel: string
-  /** 区块描述文案 */
-  description: React.ReactNode
+  /** 区块描述文案（可省略；省略时保留占位高度以对齐同排卡片） */
+  description?: React.ReactNode
   /** 卡片内追加的附加区块（如可选 CUDA 运行时下载），渲染在引擎安装控件之后 */
   extra?: React.ReactNode
 }

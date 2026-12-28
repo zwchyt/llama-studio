@@ -245,7 +245,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
   const { resizing: rightResizing, startResize: startRightResize } = panels.rightResize
   const {
     openPromptModal, saveSystemPrompt, openKbModal,
-    SUGGESTIONS, sendSuggestion, sendAnnotationsToAgent, sendHtmlAnnotations,
+    SUGGESTIONS, sendSuggestion, sendAnnotationsToAgent, sendHtmlAnnotations, quoteSelectionToInput,
   } = modals
   const {
     addCodeSnippet, changeProjectDir, sessRenamingId, setSessRenamingId,
@@ -1242,6 +1242,7 @@ export function AgentCodeViewLayout({ view }: { view: AgentCodeViewLayoutProps }
           removeHtmlAnnotation={removeHtmlAnnotation}
           sendHtmlAnnotations={sendHtmlAnnotations}
           sendAnnotationsToAgent={sendAnnotationsToAgent}
+          onQuoteToInput={quoteSelectionToInput}
           gitChanges={gitChanges}
           gitLoading={gitLoading}
           gitFocusPath={gitFocusPath}

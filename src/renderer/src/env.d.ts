@@ -79,6 +79,12 @@ interface LlamaCppApi {
   removeModelDiagnosisListener: () => void
   checkUpdates: (repo?: string) => Promise<ReleaseInfo>
   downloadRelease: (opts: { url: string; version: string; assetName: string; digest?: string; kind?: 'llamacpp' | 'tensorsharp' | 'turboquant' | 'beellama' | 'sdcpp' | 'audiocpp' | 'basalt' | 'unsloth' }) => Promise<{ success: boolean; path?: string; cancelled?: boolean; paused?: boolean; error?: string }>
+  bobStatus: () => Promise<{ dir: string; versions: Array<{ version: string; legacy?: boolean; files: Record<string, { exists: boolean; size?: number; sha256?: string }> }> }>
+  bobDeleteVersion: (version: string) => Promise<{ success: boolean; error?: string }>
+  bobLiveStatus: () => Promise<{ dir: string; files: { py: boolean; html: boolean; mcp: boolean }; python: { ok: boolean; cmd: string[]; version?: string } }>
+  bobLiveDownload: () => Promise<{ success: boolean; error?: string }>
+  bobLiveStart: (scriptPath: string) => Promise<{ ok: boolean; url?: string; pid?: number; error?: string }>
+  bobLiveStop: (scriptPath?: string) => Promise<{ success: boolean }>
   installSdCudart: (opts: { url: string; assetName: string; backendName: string; digest?: string }) => Promise<{ success: boolean; installed?: string[]; verified?: boolean; found?: string[]; missing?: string[]; error?: string }>
   checkSdCudartInstalled: (backendName: string) => Promise<SdCudartStatus>
   onSdCudartProgress: (cb: (data: { phase: string; percent: number; received?: number; total?: number; speed?: number }) => void) => void
@@ -144,6 +150,8 @@ interface LlamaCppApi {
   listChatTemplates: () => Promise<ModelFileInfo[]>
   listChatTemplatesRefresh: () => Promise<ModelFileInfo[]>
   openExternal: (url: string) => Promise<void>
+  fetchBinaryUrl: (url: string) => Promise<{ ok: boolean; contentType?: string; base64?: string; finalUrl?: string; error?: string }>
+  probePdfUrl: (url: string) => Promise<{ pdf: boolean; ok: boolean }>
   openChatWindow: (port: number) => Promise<void>
   waitForServer: (port: number) => Promise<boolean>
   fetchServerEndpoint: (port: number, endpoint: string) => Promise<{ ok: boolean; status?: number; text?: string; error?: string }>
@@ -166,7 +174,7 @@ interface LlamaCppApi {
   pickChartFile: (group: 'mermaid' | 'recharts' | 'svg' | 'infographic' | 'd2' | 'echarts' | 'vegalite') => Promise<{ canceled: boolean; path?: string; name?: string; code?: string; error?: string }>
   /** D2 渲染在主进程执行（WASM 运行时含字符串求值，渲染进程 CSP 不放行；见 d2Service.ts） */
   renderD2: (code: string) => Promise<{ svg?: string; error?: string }>
-  getUiSettings: () => Promise<{ splashEnabled?: boolean; soundEnabled?: boolean; notificationSound?: string; chatSidebarCollapsed?: boolean; ttsEngine?: string; ttsModelPath?: string; ttsVocoderPath?: string; ttsMode?: 'qwen3' | 'outetts'; ttsLang?: string; ttsMmprojPath?: string; ttsSpeakerFile?: string; sttModelPath?: string; sttMmprojPath?: string; sttPrompt?: string; sttResult?: string; slashCommands?: unknown }>
+  getUiSettings: () => Promise<{ splashEnabled?: boolean; soundEnabled?: boolean; linkOpenMode?: string; notificationSound?: string; chatSidebarCollapsed?: boolean; ttsEngine?: string; ttsModelPath?: string; ttsVocoderPath?: string; ttsMode?: 'qwen3' | 'outetts'; ttsLang?: string; ttsMmprojPath?: string; ttsSpeakerFile?: string; sttModelPath?: string; sttMmprojPath?: string; sttPrompt?: string; sttResult?: string; slashCommands?: unknown }>
   setUiSetting: (key: string, value: boolean | string) => Promise<void>
   listGlobalAgents: () => Promise<{ name: string; pkg: string; cmd: string; installed: boolean; version: string | null; website?: string }[]>
   launchAgent: (cmd: string, cwd: string) => Promise<{ success: boolean; error?: string }>
@@ -182,6 +190,7 @@ interface LlamaCppApi {
   chatStream: (opts: { streamId: string; port: number; body: object }) => Promise<{ success: boolean; error?: string }>
   chatCompletion: (opts: { port: number; endpoint?: RemoteEndpoint; body: object }) => Promise<{ ok: boolean; status?: number; data?: unknown; error?: string }>
   getServerProps: (port: number) => Promise<ServerPropsResult>
+  getStrataConfig: (modelId?: string) => Promise<{ ok: boolean; contextWindow?: number; vision?: boolean; model?: string; configPath?: string }>
   saveChatImage: (dataUrl: string) => Promise<{ ok: boolean; ref?: string; error?: string }>
   readChatImage: (ref: string) => Promise<string | null>
   saveImages: (opts: { images: string[]; mode?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; prompt?: string; negativePrompt?: string; sampler?: string; scheduler?: string; model?: string }) => Promise<{ ok: boolean; files?: string[]; error?: string }>
@@ -365,7 +374,8 @@ interface LlamaCppApi {
     onBrowser: (cb: (id: number, cmd: { kind: 'file' | 'html' | 'url'; url: string; title?: string }) => void) => void
     browserResolve: (id: number, result: { ok: boolean; title?: string; url?: string; error?: string }) => Promise<{ success: boolean }>
     browserSetGuest: (id: number | null) => Promise<{ ok: boolean; error?: string }>
-    browserShow: (input: { type: 'file' | 'html' | 'url'; path?: string; html?: string; url?: string; title?: string }) => Promise<{ ok: boolean; type: 'file' | 'html' | 'url'; title: string; url?: string; error?: string }>
+    browserShow: (input: { type: 'file' | 'html' | 'url'; path?: string; html?: string; url?: string; title?: string; page?: number }) => Promise<{ ok: boolean; type: 'file' | 'html' | 'url'; title: string; url?: string; error?: string }>
+    browserSetPdfView: (active: boolean, rect?: { x: number; y: number; w: number; h: number }) => Promise<{ success: boolean }>
     browserCapture: (opts: { fullPage: boolean }) => Promise<{ ok: boolean; imageId?: string; mimeType?: 'image/png'; width?: number; height?: number; fullPage?: boolean; error?: string }>
     undo: (sessionId: string, toolCallId: string) => Promise<{ success: boolean; path?: string; error?: string }>
     setThinkingLevel: (sessionId: string, level: ThinkingLevel) => Promise<{ success: boolean; level?: ThinkingLevel }>

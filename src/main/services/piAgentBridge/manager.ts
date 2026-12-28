@@ -9,7 +9,7 @@ import { PLAIN_CHAT_TOOL_NAMES as CHAT_TOOL_NAMES } from '../../../shared/types'
 import { appendSessionEvent, writeTrajectoryHeader, appendLlmRequest, summarizeLlmRequest, appendUserEntry, appendLlmSystemMessages } from './trajectory'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { ThinkingLevel, TokenUsageEntry, RemoteEndpoint } from '../../../shared/types'
-import { PI_TOOL_GUIDANCE, PI_CHART_ROUTING, PI_FILE_REF_GUIDANCE, PLAIN_CHAT_SYSTEM_PROMPT } from '../../../shared/agentGuidance'
+import { PI_TOOL_GUIDANCE, PI_CHART_ROUTING, PI_BOB_ROUTING, PI_FILE_REF_GUIDANCE, PLAIN_CHAT_SYSTEM_PROMPT } from '../../../shared/agentGuidance'
 
 /** llama-studio 会话历史消息（pi 模式注入用，与 shared/types 的 AgentMessage 结构对应） */
 export interface PiHistoryMessage {
@@ -114,7 +114,9 @@ export class PiAgentManager {
       'view_image',
       // 知识库两工具：pi 的 tools 参数是「激活名单」——customTools 只进定义池，
       // 名字不在名单里的自定义工具不会出现在发给模型的请求里（实测 llm_request 验证）
-      'knowledge_list', 'knowledge_overview', 'knowledge_search', 'knowledge_read'
+      'knowledge_list', 'knowledge_overview', 'knowledge_search', 'knowledge_read',
+      // Bob 3D 建模工具（主进程执行，路径限制在工作区内）
+      'bob_spec', 'bob_eval', 'bob_render', 'bob_live'
     ]
   ) {
     // 撤销备份由 manager 统一管理（注入 recordUndo/undo 到工具执行器）
@@ -227,7 +229,7 @@ export class PiAgentManager {
     //     用户在界面上编辑保存后毫无效果。
     const codingGuidance = plainChat
       ? []
-      : [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING, ...PI_FILE_REF_GUIDANCE]
+      : [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING, ...PI_BOB_ROUTING, ...PI_FILE_REF_GUIDANCE]
     const userPromptSections = buildUserPromptSections(opts)
     const bridge = await createPiAgentBridge({
       getPort: () => opts.port,
@@ -275,6 +277,18 @@ export class PiAgentManager {
       // 必须在此补记，否则导航栏 Token 统计永远只有旧模型（legacy/ChatView）的记录。
       if (event.type === 'turn_end' && event.message?.role === 'assistant') {
         void this.recordUsage(opts.sessionId, event.message.usage)
+        // 远程端点（Strata 等）没有 /slots + /metrics 可轮询：用本轮 usage 换算上下文占用，
+        // 让上下文统计面板能显示已用 prompt tokens（input + cacheRead + cacheWrite）
+        if (opts.endpoint) {
+          const u = event.message.usage as { input?: number; cacheRead?: number; cacheWrite?: number; output?: number } | undefined
+          const cacheTok = (u?.cacheRead ?? 0) + (u?.cacheWrite ?? 0)
+          const promptTok = (u?.input ?? 0) + cacheTok
+          const m: Record<string, number> = {}
+          if (promptTok > 0) m.nPromptTokens = promptTok
+          if (cacheTok > 0) m.nPromptTokensCache = cacheTok
+          if (typeof u?.output === 'number' && u.output > 0) m.nDecoded = u.output
+          if (Object.keys(m).length > 0) emitProviderMetrics(m)
+        }
       }
       // pi 压缩结果镜像：把 firstKeptEntryId 换算成渲染层的 coveredCount 一并转发下去。
       // 为什么非要镜像：pi 侧用的是 SessionManager.inMemory（不落盘），而渲染层在切会话、
@@ -342,10 +356,13 @@ export class PiAgentManager {
           const pps = Number(t.prompt_per_second)
           const predN = Number(t.predicted_n)
           const promptN = Number(t.prompt_n)
+          const cacheN = Number(t.cache_n)
           if (Number.isFinite(tps) && tps > 0) out.decodeTokS = tps
           if (Number.isFinite(pps) && pps > 0) out.prefillTokS = pps
           if (Number.isFinite(predN) && predN >= 0) out.nDecoded = Math.floor(predN)
-          if (Number.isFinite(promptN) && promptN >= 0) out.nPromptTokens = Math.floor(promptN)
+          // Strata 的 prompt_n 只是本次实际读取的 token（不含缓存命中 cache_n），上下文总量要相加
+          if (Number.isFinite(promptN) && promptN >= 0) out.nPromptTokens = Math.floor(promptN) + (Number.isFinite(cacheN) && cacheN > 0 ? Math.floor(cacheN) : 0)
+          if (Number.isFinite(cacheN) && cacheN >= 0) out.nPromptTokensCache = Math.floor(cacheN)
           // 引擎实测值必须送达：末帧 / 首次到达时无条件发，中间帧才做节流。
           // 只有拿到真正的 decode 速度才停掉字符数估算，避免估算值盖掉引擎实测。
           if (Object.keys(out).length && (finished || !est.gotTimings || now - est.lastEmit >= 150)) {
@@ -392,7 +409,7 @@ export class PiAgentManager {
   }
 
   /** pi 请求结束入账：usage（pi 格式 input/output）→ tokenLedger（llama-studio 记账簿） */
-  private async recordUsage(sessionId: string, usage: { input?: number; output?: number } | undefined): Promise<void> {
+  private async recordUsage(sessionId: string, usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number } | undefined): Promise<void> {
     if (!usage || typeof usage.input !== 'number' || typeof usage.output !== 'number') return
     if (usage.input < 0 || usage.output < 0) return
     const port = this.ports.get(sessionId)
@@ -406,7 +423,8 @@ export class PiAgentManager {
       port: port ?? 0,
       templateId: info?.templateId,
       modelPath: ep ? `${ep.baseUrl}${ep.modelId ? ` · ${ep.modelId}` : ''}` : (info?.modelPath ?? null),
-      promptTokens: usage.input,
+      // pi-ai 的 input 已扣掉缓存命中的 cacheRead/cacheWrite：入账要加回来才是完整 prompt 用量
+      promptTokens: (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0),
       completionTokens: usage.output
     }
     if (ep) {
@@ -664,6 +682,11 @@ export function createWorkerExecutors(
     // 在主进程 ipc.ts 的 handleReadImage 里。此存根必须与 ipcExecutors 的 readImage 成对存在：
     // 少一个，worker 里 exec.readImage 就是 undefined，工具会直接返回「图片读取未启用」。
     readImage: (filePath) => c('readImage', [filePath]),
+    // Bob 3D 工具：worker 存根，实际执行在主进程 bobService
+    bobSpec: (topic) => c('bobSpec', [topic]),
+    bobEval: (workspaceDir, input) => c('bobEval', [workspaceDir, input]),
+    bobRender: (workspaceDir, input) => c('bobRender', [workspaceDir, input]),
+    bobLive: (workspaceDir, input) => c('bobLive', [workspaceDir, input]),
     // ask/approve 走独立通道：需要主进程弹窗等用户输入，可能长时间挂起
     askUser: (questions) => callToolEvent<string>({ type: 'ask', questions }),
     approve: (toolName, args) => callToolEvent<boolean>({ type: 'approve', toolName, args }),

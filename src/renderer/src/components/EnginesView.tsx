@@ -8,6 +8,7 @@ import { ENGINE_LABELS, ENGINE_REPOS, paramSetOf } from '../utils/engine'
 import type { SdCudartStatus } from '../../../shared/types'
 import CommandsEditor from './CommandsEditor'
 import EngineDownloadSection from './EngineDownloadSection'
+import BobDownloadSection from './BobDownloadSection'
 import AssetVersionSelect from './AssetVersionSelect'
 // 本页样式完全自包含：全部规则（含骨架）都在 engines.css 内并作用域在 .engines-view 下，
 // 因此这里**不再**引用 settings.css —— 改这个文件不可能影响到设置页 / 模型文件夹页。
@@ -229,7 +230,7 @@ export default function EnginesView() {
   }
 
   return (
-    <div className="max-w-3xl engines-view">
+    <div className="engines-view">
       <div className="page-header">
         <div>
           <h1 className="page-title">后端与引擎</h1>
@@ -313,10 +314,11 @@ export default function EnginesView() {
         )}
       </div>
 
+      <div className="ev-grid">
       <div className="settings-section ev-card--engine ev-eng--llamacpp">
         <div className="settings-section-title"><Download /> 可用更新</div>
         <p className="ev-desc" style={{ marginBottom: 12 }}>
-          llama.cpp 基础引擎：GGML/GGUF 大模型推理后端，支持 CPU 与 CUDA 加速，安装后可在「模型管理 」创建文本模型卡。
+          llama.cpp 基础引擎：GGUF 推理后端，支持 CPU / CUDA。
         </p>
         {checkingUpdate ? (
           <div className="flex items-center gap-2 text-sm py-4" style={{ color: 'var(--text-muted)' }}>
@@ -380,8 +382,7 @@ export default function EnginesView() {
         <div className="settings-section-title"><Cpu /> TensorSharp 引擎</div>
         <div className="ev-body">
           <p className="ev-desc">
-            TensorSharp.Server（OpenAI / Ollama 兼容推理服务器，支持多模态 / PDF / 视频）。与 llama.cpp 引擎并行安装、互不干扰；
-            监听地址固定为 <code>http://0.0.0.0:5000</code>（官方硬编码），请勿同时运行两张 TensorSharp 模型卡或占用 5000 端口的服务。
+            OpenAI / Ollama 兼容推理服务器，多模态 / PDF / 视频；端口固定 5000，勿与其它服务同时占用。
           </p>
           {tsChecking ? (
             <div className="flex items-center gap-2 text-sm py-2" style={{ color: 'var(--text-muted)' }}>
@@ -436,31 +437,15 @@ export default function EnginesView() {
       <EngineDownloadSection
         repo="TheTom/llama-cpp-turboquant"
         engineLabel="TurboQuant"
-        description={
-          <>
-            llama.cpp 的 TurboQuant 分支：KV 缓存专用 turbo2 / turbo3 / turbo4 量化（Walsh-Hadamard 旋转，
-            相对 f16 压缩 6.4x / 4.9x / 3.8x，需配合 Flash Attention），以及 TQ3_1S / TQ4_1S 模型权重量化。
-            发布资产形如 <code>turboquant-plus-tqp-v0.3.0-windows-x64-cuda12.4.zip</code>，请按平台选择。
-          </>
-        }
       />
       <EngineDownloadSection
         repo="Anbeeld/beellama.cpp"
         engineLabel="BeeLlama"
-        description={
-          <>
-            llama.cpp 的 BeeLlama 分支：KVarN 方差归一化 KV 量化（kvarn2~kvarn8）、KV 缓存精度尾
-            （<code>--kv-tail-tokens</code>）、DFlash 自适应草稿深度与推理循环防护。发布资产形如
-            <code>beellama-v0.4.2-bin-win-cuda-13.1-x64.zip</code>，请按平台选择。
-            注意：bin 包不含 CUDA 运行时，若系统未安装对应版本的 CUDA，需额外下载同版本的
-            <code>beellama-v0.4.2-cudart-win-cuda-13.1-x64.zip</code> 并手动解压进后端目录。
-          </>
-        }
       />
       <EngineDownloadSection
         repo="leejet/stable-diffusion.cpp"
         engineLabel="stable-diffusion.cpp"
-        description="扩散模型（SD / FLUX / Wan / Qwen-Image 等）推理引擎，提供文生图/图生图接口，安装后可在「图像生成」中使用。"
+        description="扩散模型（SD / FLUX / Wan 等）推理引擎，供「图像生成」使用。"
         extra={
           <div className="ev-subpanel">
             <div className="ev-subpanel-title"><Cpu /> CUDA 运行时</div>
@@ -539,41 +524,19 @@ export default function EnginesView() {
       <EngineDownloadSection
         repo="0xShug0/audio.cpp"
         engineLabel="audio.cpp"
-        description={
-          <>
-            audio.cpp：TTS / ASR / 音乐生成 / 声音克隆推理引擎，内置 WebUI（模型安装 / 加载 / 生成均在页内完成），
-            安装后可在「音频工作室」中使用。发布资产形如 <code>audiocpp-windows-cuda-portable-&lt;hash&gt;.zip</code>，
-            请按平台选择。注意：Windows 主包不含 CUDA 运行时，若系统未安装对应版本的 CUDA，
-            需额外下载同版本的 <code>audiocpp-windows-cuda-runtime-*.zip</code> 并手动解压进后端目录。
-          </>
-        }
+        description="TTS / ASR / 音乐生成 / 声音克隆引擎，供「音频工作室」使用；Windows 包不含 CUDA 运行时。"
       />
       <EngineDownloadSection
         repo="jesdga95/basalt"
         engineLabel="Basalt"
-        description={
-          <>
-            Basalt：本地大模型推理引擎（Qwen / DeepSeek / Hy4-flash 等），提供 OpenAI 与 Anthropic 兼容接口。
-            仅支持 Windows x64 与 Linux x64，且需要 NVIDIA Blackwell 架构显卡（sm_120）与 CUDA 13 运行时；
-            上游未提供 macOS 发布包。发布资产形如 <code>basalt-v0.5.5-windows-x64.zip</code> 与
-            <code>basalt-v0.5.5-linux-x64.tar.gz</code>。模型为 .basalt 格式，在模型管理中直接指向 .basalt 文件即可，
-            应用会自动补齐 serve 子命令、模型路径与端口；也可用 --config 指定 JSON 配置来批量设置上下文与采样。
-            压缩包不含 CUDA 运行时与 Python 环境，需自行安装。
-          </>
-        }
+        description="本地大模型推理引擎，OpenAI / Anthropic 兼容；仅 Windows/Linux x64，需 Blackwell 显卡（sm_120）与 CUDA 13。"
       />
       <EngineDownloadSection
         repo="unslothai/llama.cpp"
         engineLabel="Unsloth"
-        description={
-          <>
-            Unsloth 维护的 llama.cpp 预编译分支，主程序同样为 <code>llama-server</code>，参数与官方 llama.cpp 兼容，
-            可作为独立引擎与官方版本并行安装、互不干扰。发布资产形如
-            <code>app-b12588-mix-c0c3de8-windows-x64-cuda13-portable.zip</code>，
-            同一版本含 CPU / CUDA 12 / CUDA 13 / Vulkan / ROCm 多种变体，请按平台与显卡选择。
-          </>
-        }
       />
+      <BobDownloadSection />
+      </div>
     </div>
   )
 }

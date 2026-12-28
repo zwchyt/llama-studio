@@ -109,7 +109,7 @@ const CUSTOM_ARGS_TOOLS = new Set(['Bash', 'web_search', 'web_search_bing', 'fet
 /** 结果由专属结果卡渲染，不再走通用 ToolResultView（否则同一份结果会渲染两遍） */
 const CUSTOM_RESULT_TOOLS = new Set([
   ...CUSTOM_ARGS_TOOLS,
-  'browser_show', 'browser_screenshot', 'view_image', 'get_datetime'
+  'browser_show', 'browser_screenshot', 'view_image', 'get_datetime', 'bob_render'
 ])
 
 // 带行号的等宽文本块（工具写入内容 / Read 结果）已抽至 ./LinedPre.tsx：
@@ -883,8 +883,19 @@ export const ToolCallCard = React.memo(function ToolCallCard({ tc, index, total,
   // 避免 diff/高亮重解析卡顿。
   // 工具卡始终默认收起：是否展开由用户逐卡手动决定，无全局批量开关。
   const bodyRef = useRef<HTMLDivElement>(null)
-  const { expanded, visible, onBodyTransitionEnd, toggle: handleToggle } =
+  const { expanded, visible, onBodyTransitionEnd, toggle: handleToggle, expand } =
     useCollapseAnimation(bodyRef)
+  // 截图/看图工具结果成功后自动展开，图片直接内联显示（无需手动点开）；用户手动收起后不再强制展开
+  const autoExpandedRef = useRef(false)
+  const isImageTool = tc.name === 'browser_screenshot' || tc.name === 'view_image' || tc.name === 'bob_render'
+  useEffect(() => {
+    if (!isImageTool || autoExpandedRef.current) return
+    if (!done || failed) return
+    const ok = typeof tc.result === 'string' && /"ok"\s*:\s*true/.test(tc.result)
+    if (!ok) return
+    autoExpandedRef.current = true
+    expand()
+  }, [isImageTool, done, failed, tc.result, expand])
 
   const parsed = useMemo(() => { try { return JSON.parse(tc.args || '{}') } catch { return null } }, [tc.args])
   // 知识库检索：头部也逐个括出查询词，长内容按整词裁剪，保证每个括号都闭合
@@ -1120,7 +1131,7 @@ export const ToolCallCard = React.memo(function ToolCallCard({ tc, index, total,
                   loading={executing}
                 />
               )}
-              {tc.name === 'browser_screenshot' && done && <BrowserScreenshotResult result={tc.result} />}
+              {(tc.name === 'browser_screenshot' || tc.name === 'bob_render') && done && <BrowserScreenshotResult result={tc.result} />}
               {tc.name === 'browser_show' && done && <BrowserShowResult result={tc.result} />}
               {/* view_image：图片直接内联在卡里（右侧预览面板同时也会展开，两边都展示） */}
               {tc.name === 'view_image' && done && <ViewImageResult result={tc.result} />}

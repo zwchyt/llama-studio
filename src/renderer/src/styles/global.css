@@ -26,7 +26,7 @@
   /* 底层：导航栏整片 + 界面卡片四周那圈缝所露出的面，全局最靠下的一层。
      界面卡片浮在它上面，前后关系只靠这档色差（比 --bg 深约 4.6 个 L*、比 --surface 深约 5.0），
      不靠边框和投影。深色值见 theme-dark.css，开背景图时的透写见 app-background.css。 */
-  --layer-base: #e6e9ef;
+  --layer-base: #eeeeee;
   --layer-base-solid: var(--layer-base);
   /* 边框必须比它所在的面深一档才有轮廓（曾为 #e8e8e8，比当时的 #e5e5e5 底色更浅，
      导致工具内容块等 1px 边框呈现"白色描边"）；#d8d8d8 与 --border-strong #d0d0d0 成梯度 */

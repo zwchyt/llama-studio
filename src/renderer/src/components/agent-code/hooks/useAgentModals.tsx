@@ -112,6 +112,12 @@ export function useAgentModals({
     notify('UI 注释已发送给 Agent', 'success')
   }, [loading, apiBaseUrl, runningCard, handleSend, notify, inputDomain.editorRef])
 
+  // 浏览器选区「引用到输入框」：作为引用 chip 填进输入框，用户补完话再自己发送
+  const quoteSelectionToInput = useCallback((text: string, label = '网页选区') => {
+    inputDomain.editorRef.current?.insertChip(text, 'quote', `quote-${Date.now()}`, label)
+    notify('已引用到输入框', 'success')
+  }, [inputDomain.editorRef])
+
   // HTML 预览注释发送：发送后清空宿主面板 + 页面内角标（卡片消失，内容已在会话可复查）
   const sendHtmlAnnotations = useCallback(() => {
     if (!htmlAnnotations.length) return
@@ -123,6 +129,6 @@ export function useAgentModals({
 
   return {
     openPromptModal, saveSystemPrompt, openKbModal,
-    SUGGESTIONS, sendSuggestion, sendAnnotationsToAgent, sendHtmlAnnotations,
+    SUGGESTIONS, sendSuggestion, sendAnnotationsToAgent, sendHtmlAnnotations, quoteSelectionToInput,
   }
 }

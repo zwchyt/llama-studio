@@ -136,16 +136,17 @@ export default function KpiSparkline({ values, color, height = 34 }: Props) {
     // init 后立刻清掉，ResizeObserver 会用真实尺寸 resize 修正。
     const zeroW = el.clientWidth === 0
     const zeroH = el.clientHeight === 0
-    if (zeroW || zeroH) {
-      el.style.width = el.clientWidth ? '' : '300px'
-      el.style.height = el.clientHeight ? '' : '60px'
-    }
     let chart: echarts.EChartsType
     try {
-      chart = echarts.init(el, isDark ? 'dark' : undefined, { renderer: 'canvas' })
-    } finally {
-      if (zeroW) el.style.width = ''
-      if (zeroH) el.style.height = ''
+      // 0 尺寸时把临时宽高传进 opts：不再刷 "Can't get DOM width or height" 警告；
+      // 隐藏页切回来时 ResizeObserver 会用真实宽高 resize 替换
+      chart = echarts.init(el, isDark ? 'dark' : undefined, {
+        renderer: 'canvas',
+        ...(zeroW ? { width: 120 } : {}),
+        ...(zeroH ? { height: 60 } : {}),
+      })
+    } catch {
+      return
     }
     chartRef.current = chart
     // 主题切换只换实例，缓冲和轴区间保留（同一份数据），清签名强制重画一次。
@@ -170,7 +171,7 @@ export default function KpiSparkline({ values, color, height = 34 }: Props) {
         }
         const wasHidden = lastWidthRef.current === 0
         lastWidthRef.current = w
-        chart.resize()
+        chart.resize({ width: w, height: el.clientHeight > 0 ? el.clientHeight : 60 })
         if (!wasHidden) return
         // 从隐藏页切回来：先保持空白，等页面稳定下来再播生长动画。
         // 立刻开播会和切页本身的过渡抢同一帧，观感还是「跳出来」。

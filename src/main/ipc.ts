@@ -7,7 +7,7 @@ import {
 } from 'fs'
 import * as readline from 'readline'
 import { join, extname, basename, dirname, resolve, sep, relative, isAbsolute } from 'path'
-import { spawn, execSync, ChildProcess } from 'child_process'
+import { spawn, execSync, spawnSync, ChildProcess } from 'child_process'
 import { tmpdir, freemem, totalmem, cpus } from 'os'
 import iconv from 'iconv-lite'
 import { rgPath } from '@vscode/ripgrep'
@@ -25,6 +25,7 @@ import { readGgufMeta } from './services/ggufReader'
 import { registerKnowledgeIpc } from './services/knowledgeService'
 import { synthesizeEdgeTts, listEdgeVoices } from './services/edgeTts'
 import { renderD2Svg } from './services/d2Service'
+import { bobSpec, bobEval, bobRender, type BobEvalInput, type BobRenderInput } from './services/bobService'
 import { initTokenLedger, appendTokenUsage, readTokenUsage, clearTokenUsage, sealOldMonths } from './tokenLedger'
 import { diagnoseModelFailure } from './diagnose'
 import { confineRead, validateUrlAsync } from './ipc-helpers/security'
@@ -64,6 +65,12 @@ export interface IpcInternalHandlers {
   /** 工具用：把工作区里的一张图片读成 base64（view_image 工具）。
    *  只放行图片（扩展名 + magic bytes 双重校验），强制工作区边界，并限制单张大小。 */
   handleReadImage?: (raw: string) => { ok: true; base64: string; mimeType: string; bytes: number; path: string } | { ok: false; error: string }
+  /** Bob 3D 工具（bob_spec / bob_eval / bob_render）：主进程执行，工作区沙箱 */
+  handleBobSpec?: (topic?: string) => Promise<{ ok: boolean; text: string }>
+  handleBobEval?: (workspaceDir: string, input: BobEvalInput) => Promise<{ ok: boolean; text: string }>
+  handleBobRender?: (workspaceDir: string, input: BobRenderInput) => Promise<{ ok: boolean; text: string; imageBase64?: string }>
+  /** Bob 3D：启动/停止 bob-live 实时预览（agent 的 bob_live 工具） */
+  handleBobLive?: (workspaceDir: string, input: { path: string; stop?: boolean }) => Promise<{ ok: boolean; url?: string; error?: string }>
   /** 把预览自定义协议（app://）里的路径解析成工作区内的真实文件绝对路径。
    *  预览 iframe 走 about:srcdoc，file:// 会被 Chromium 拦，资源改由主进程经该协议提供；
    *  越界 / 不存在 / 非文件一律返回 null，范围与 Read/Write 工具同一套判定。 */
@@ -618,8 +625,8 @@ function killProcessTreeAsync(proc: ChildProcess): Promise<void> {
     return Promise.resolve()
   }
 }
-interface AppSettings { externalModelFolders: string[]; imageModelFolders: string[]; ttsModelFolders: string[]; asrModelFolders: string[]; ocrModelFolders: string[]; sdModelFolders: string[]; sdVaeFolders: string[]; sdLlmFolders: string[]; metricsPolling?: boolean; splashEnabled?: boolean; soundEnabled?: boolean; notificationSound?: string; chatSidebarCollapsed?: boolean; ttsEngine?: string; ttsModelPath?: string; ttsVocoderPath?: string; sttModelPath?: string; sttMmprojPath?: string; sttPrompt?: string; sttResult?: string; slashCommands?: unknown; engineReleasesCache?: Record<string, ReleaseInfo>; engineReleasesCheckedAt?: number }
-const UI_KEYS = new Set(['splashEnabled', 'soundEnabled', 'notificationSound', 'chatSidebarCollapsed', 'ttsEngine', 'ttsModelPath', 'ttsVocoderPath', 'sttModelPath', 'sttMmprojPath', 'sttPrompt', 'sttResult', 'slashCommands'])
+interface AppSettings { linkOpenMode?: 'system' | 'inapp'; externalModelFolders: string[]; imageModelFolders: string[]; ttsModelFolders: string[]; asrModelFolders: string[]; ocrModelFolders: string[]; sdModelFolders: string[]; sdVaeFolders: string[]; sdLlmFolders: string[]; metricsPolling?: boolean; splashEnabled?: boolean; soundEnabled?: boolean; notificationSound?: string; chatSidebarCollapsed?: boolean; ttsEngine?: string; ttsModelPath?: string; ttsVocoderPath?: string; sttModelPath?: string; sttMmprojPath?: string; sttPrompt?: string; sttResult?: string; slashCommands?: unknown; engineReleasesCache?: Record<string, ReleaseInfo>; engineReleasesCheckedAt?: number }
+const UI_KEYS = new Set(['splashEnabled', 'soundEnabled', 'notificationSound', 'chatSidebarCollapsed', 'ttsEngine', 'ttsModelPath', 'ttsVocoderPath', 'sttModelPath', 'sttMmprojPath', 'sttPrompt', 'sttResult', 'slashCommands', 'linkOpenMode'])
 let settingsCache: AppSettings | null = null
 // 隔离模式：settings.json 存在但持续读不出来（被占用/损坏）时置真。
 // 读仍返回默认值供 UI 显示，但拒绝一切写盘——「设置暂时保存不上」永远好过
@@ -641,6 +648,7 @@ function parseSettingsData(data: Record<string, unknown>): AppSettings {
     sdVaeFolders: Array.isArray(data.sdVaeFolders) ? data.sdVaeFolders as string[] : [],
     sdLlmFolders: Array.isArray(data.sdLlmFolders) ? data.sdLlmFolders as string[] : [],
     metricsPolling: data.metricsPolling !== undefined ? !!data.metricsPolling : true,
+    linkOpenMode: data.linkOpenMode === 'inapp' ? 'inapp' : 'system',
     splashEnabled: data.splashEnabled !== undefined ? !!data.splashEnabled : true,
     soundEnabled: data.soundEnabled !== undefined ? !!data.soundEnabled : true,
     notificationSound: typeof data.notificationSound === 'string' ? data.notificationSound : 'minimal',
@@ -657,7 +665,7 @@ function parseSettingsData(data: Record<string, unknown>): AppSettings {
     engineReleasesCheckedAt: typeof data.engineReleasesCheckedAt === 'number' ? data.engineReleasesCheckedAt as number : undefined
   } as AppSettings
 }
-const DEFAULT_SETTINGS: AppSettings = { externalModelFolders: [], imageModelFolders: [], ttsModelFolders: [], asrModelFolders: [], ocrModelFolders: [], sdModelFolders: [], sdVaeFolders: [], sdLlmFolders: [], metricsPolling: true, splashEnabled: true, soundEnabled: true, notificationSound: 'minimal', chatSidebarCollapsed: false }
+const DEFAULT_SETTINGS: AppSettings = { linkOpenMode: 'system', externalModelFolders: [], imageModelFolders: [], ttsModelFolders: [], asrModelFolders: [], ocrModelFolders: [], sdModelFolders: [], sdVaeFolders: [], sdLlmFolders: [], metricsPolling: true, splashEnabled: true, soundEnabled: true, notificationSound: 'minimal', chatSidebarCollapsed: false }
 type SettingsReadResult = { ok: true; settings: AppSettings } | { ok: false; missing: boolean }
 async function readSettingsFile(path: string): Promise<SettingsReadResult> {
   try {
@@ -3751,9 +3759,12 @@ export function registerIpcHandlers(): void {
     const isAudioCpp = repo.toLowerCase().includes('audio.cpp')
     const isBasalt = repo.toLowerCase().includes('basalt')
     const isUnsloth = repo.toLowerCase().includes('unsloth')
+    const isBob = repo.toLowerCase() === 'bndrwe/bob'
     // 平台资产筛选器（抽成函数，供 latest 和回退 releases 共用）
     const filterPlatformAssets = (r: any) => r.assets.filter((a: any) => {
       const n = a.name.toLowerCase()
+      // Bob：仅 Windows，直取三个裸 exe（排除 noavx / SHA256SUMS 等）
+      if (isBob) return process.platform === 'win32' && /^bob-(gpu-|fbx-)?windows-x86_64\.exe$/.test(n)
       if (n.startsWith('cudart-') || n.includes('cuda-runtime')) return false
       if (isTs && !n.includes('tensorsharp-server')) return false
       if (isSdcpp && !n.startsWith('sd-')) return false
@@ -3802,7 +3813,7 @@ export function registerIpcHandlers(): void {
     let platformAssets = filterPlatformAssets(release)
     // 兜底：若 latest release 无当前平台资产（如 llama.cpp 的 v0.3.0 仅有源码标记无包），
     // 回退到 releases 列表找最新一个含有平台资产的可下载 release
-    if (platformAssets.length === 0 && !isTs && !isSdcpp && !isAudioCpp) {
+    if (platformAssets.length === 0 && !isTs && !isSdcpp && !isAudioCpp && !isBob) {
       const allReleases = await fetchGithubJsonCached(`https://api.github.com/repos/${repo}/releases?per_page=20`) as any[]
       if (Array.isArray(allReleases)) {
         for (const r of allReleases) {
@@ -3837,7 +3848,8 @@ export function registerIpcHandlers(): void {
     // 引擎识别（与 detectEngineKind 同语义）：只与同引擎的已装目录比较，避免跨引擎版本串扰
     const repoLower = repo.toLowerCase()
     // unsloth 仓库名含 llama.cpp，必须放在默认分支之前单独识别，否则版本比较会串到官方 llama.cpp
-    const repoKind = repoLower.includes('unsloth') ? 'unsloth'
+    const repoKind = repoLower.includes('bndrwe/bob') ? 'bob'
+      : repoLower.includes('unsloth') ? 'unsloth'
       : repoLower.includes('basalt') ? 'basalt'
         : repoLower.includes('tensorsharp') ? 'tensorsharp'
           : repoLower.includes('turboquant') ? 'turboquant'
@@ -3937,7 +3949,9 @@ export function registerIpcHandlers(): void {
     }, 30 * 1000)
     // 供顶部进度横幅识别引擎与包名（按资产名推断：TensorSharp / TurboQuant / BeeLlama / stable-diffusion.cpp / audio.cpp，其余视为 llama.cpp）
     const assetLower = opts.assetName.toLowerCase()
-    const dlLabel = assetLower.startsWith('sd-') || assetLower.includes('stable-diffusion') ? 'stable-diffusion.cpp'
+    const isBobAsset = /^bob-(gpu-|fbx-)?windows-x86_64\.exe$/.test(assetLower)
+    const dlLabel = isBobAsset ? 'Bob'
+      : assetLower.startsWith('sd-') || assetLower.includes('stable-diffusion') ? 'stable-diffusion.cpp'
       : assetLower.includes('tensorsharp') ? 'TensorSharp'
         : assetLower.includes('turboquant') ? 'TurboQuant'
           : assetLower.includes('beellama') ? 'BeeLlama'
@@ -3946,7 +3960,8 @@ export function registerIpcHandlers(): void {
                 // unsloth 资产名以 app- 开头且不含仓库名，按显式 kind 标记
                 : opts.kind === 'unsloth' ? 'Unsloth'
                   : 'llama.cpp'
-    const dlEngine = dlLabel === 'stable-diffusion.cpp' ? 'sdcpp'
+    const dlEngine = isBobAsset ? 'other'
+      : dlLabel === 'stable-diffusion.cpp' ? 'sdcpp'
       : dlLabel === 'TensorSharp' ? 'tensorsharp'
         : dlLabel === 'TurboQuant' ? 'turboquant'
           : dlLabel === 'BeeLlama' ? 'beellama'
@@ -4001,6 +4016,22 @@ export function registerIpcHandlers(): void {
       }
       // 校验通过/无 digest：清理 etag 旁路文件，避免残留陈旧 etag
       try { unlinkSync(archivePath + '.etag') } catch { }
+      // Bob 是裸 exe（非压缩包）：不经过解压，直接放到 backend/bob/<版本>/<原文件名>
+      if (isBobAsset) {
+        const bobDir = join(BACKEND_DIR, 'bob', opts.version)
+        if (!isSafePath(BACKEND_DIR, bobDir)) throw new Error('访问被拒绝')
+        mkdirSync(bobDir, { recursive: true })
+        const dest = join(bobDir, opts.assetName)
+        const tmpDest = dest + '.part'
+        try { rmSync(tmpDest, { force: true }) } catch { }
+        copyFileSync(archivePath, tmpDest)
+        try { rmSync(dest, { force: true }) } catch { }
+        renameSync(tmpDest, dest)
+        try { unlinkSync(archivePath) } catch { }
+        lastBackendDlOpts = null
+        event.sender.send('download-progress', progressPayload('done', lastT, lastT, 100, lastSpeed, '下载完成'))
+        return { success: true, path: dest }
+      }
       console.log('[dl] 开始解压:', archivePath, '->', stagingDir)
       event.sender.send('download-progress', progressPayload('extracting', 0, 0, 100))
       const archiveSize = statSync(archivePath).size
@@ -4186,6 +4217,241 @@ export function registerIpcHandlers(): void {
     }
   }
   ipcMain.handle('download-release', (event, opts: { url: string; version: string; assetName: string; digest?: string; kind?: EngineKind }) => downloadBackendRelease(event, opts))
+  // Bob 3D 工具状态：扫描 backend/bob/<版本>/ 下三个 exe，并算 sha256 供与最新发布比对
+  ipcMain.handle('bob-status', async () => {
+    const root = join(BACKEND_DIR, 'bob')
+    const names = ['bob-windows-x86_64.exe', 'bob-gpu-windows-x86_64.exe', 'bob-fbx-windows-x86_64.exe']
+    type BobFiles = Record<string, { exists: boolean; size?: number; sha256?: string }>
+    const scanDir = async (dir: string): Promise<{ files: BobFiles; any: boolean }> => {
+      const files: BobFiles = {}
+      let any = false
+      for (const n of names) {
+        const p = join(dir, n)
+        if (existsSync(p)) {
+          any = true
+          try {
+            files[n] = { exists: true, size: statSync(p).size, sha256: await sha256OfFile(p) }
+          } catch {
+            files[n] = { exists: true }
+          }
+        } else {
+          files[n] = { exists: false }
+        }
+      }
+      return { files, any }
+    }
+    const versions: Array<{ version: string; legacy?: boolean; files: BobFiles }> = []
+    if (existsSync(root)) {
+      // 根目录遗留的未分版 exe（旧结构），单独列一组便于清理
+      const rootScan = await scanDir(root)
+      if (rootScan.any) versions.push({ version: '未分版', legacy: true, files: rootScan.files })
+      for (const d of readdirSync(root, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue
+        const scan = await scanDir(join(root, d.name))
+        if (scan.any) versions.push({ version: d.name, files: scan.files })
+      }
+    }
+    return { dir: root, versions }
+  })
+  // 删除 Bob 的某个旧版本目录（未分版时只删根目录下三个 exe，不动版本子目录）
+  ipcMain.handle('bob-delete-version', async (_e, version: string) => {
+    const root = join(BACKEND_DIR, 'bob')
+    const names = ['bob-windows-x86_64.exe', 'bob-gpu-windows-x86_64.exe', 'bob-fbx-windows-x86_64.exe']
+    try {
+      if (version === '未分版') {
+        for (const n of names) {
+          const p = join(root, n)
+          if (existsSync(p)) unlinkSync(p)
+        }
+        return { success: true }
+      }
+      if (!version || /[\\/:*?"<>|]/.test(version) || version.includes('..')) return { success: false, error: '无效的版本' }
+      const target = join(root, version)
+      if (!isSafePath(root, target) || target === root) return { success: false, error: '访问被拒绝' }
+      if (!existsSync(target)) return { success: false, error: '版本不存在' }
+      rmSync(target, { recursive: true, force: true })
+      return { success: true }
+    } catch (e) {
+      return { success: false, error: `删除失败：${e instanceof Error ? e.message : String(e)}` }
+    }
+  })
+  // ── Bob 实时预览（bob-live）──
+  // 组件放 backend/bob/live/：bob-live.py + bob-live.html + bob-mcp.py（脚本启动时必需）
+  const BOB_LIVE_FILES = [
+    { name: 'bob-live.py', path: 'tools/live/bob-live.py' },
+    { name: 'bob-live.html', path: 'tools/live/bob-live.html' },
+    { name: 'bob-mcp.py', path: 'tools/mcp/bob-mcp.py' },
+  ]
+  function detectPython(): { ok: boolean; cmd: string[]; version?: string } {
+    const cands: string[][] = process.platform === 'win32' ? [['py', '-3'], ['python']] : [['python3'], ['python']]
+    for (const c of cands) {
+      try {
+        const r = spawnSync(c[0], [...c.slice(1), '--version'], { encoding: 'utf-8', timeout: 5000, windowsHide: true })
+        const out = `${r.stdout || ''}${r.stderr || ''}`.trim()
+        const m = out.match(/Python (\d+)\.(\d+)/)
+        if (r.status === 0 && m && (Number(m[1]) > 3 || (Number(m[1]) === 3 && Number(m[2]) >= 8))) {
+          return { ok: true, cmd: c, version: out }
+        }
+      } catch { /* 试下一个 */ }
+    }
+    return { ok: false, cmd: [] }
+  }
+  function findBobExe(): string | null {
+    const root = join(BACKEND_DIR, 'bob')
+    if (!existsSync(root)) return null
+    let best: { p: string; m: number } | null = null
+    for (const d of readdirSync(root, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue
+      const p = join(root, d.name, 'bob-windows-x86_64.exe')
+      if (!existsSync(p)) continue
+      const m = statSync(p).mtimeMs
+      if (!best || m > best.m) best = { p, m }
+    }
+    return best?.p ?? null
+  }
+  ipcMain.handle('bob-live-status', async () => {
+    const dir = join(BACKEND_DIR, 'bob', 'live')
+    const files = {
+      py: existsSync(join(dir, 'bob-live.py')),
+      html: existsSync(join(dir, 'bob-live.html')),
+      mcp: existsSync(join(dir, 'bob-mcp.py')),
+    }
+    return { dir, files, python: detectPython() }
+  })
+  ipcMain.handle('bob-live-download', async () => {
+    const dir = join(BACKEND_DIR, 'bob', 'live')
+    try {
+      mkdirSync(dir, { recursive: true })
+      for (const it of BOB_LIVE_FILES) {
+        // 优先 raw.githubusercontent，失败回退 GitHub API 的 raw 内容接口
+        let buf: Buffer | null = null
+        const urls = [
+          `https://raw.githubusercontent.com/bndrwe/bob/main/${it.path}`,
+          `https://api.github.com/repos/bndrwe/bob/contents/${it.path}?ref=main`,
+        ]
+        let lastErr = ''
+        for (let i = 0; i < urls.length && !buf; i++) {
+          try {
+            const res = await fetch(urls[i], {
+              headers: i === 1 ? { Accept: 'application/vnd.github.raw', 'User-Agent': 'llama-studio' } : undefined,
+            })
+            if (!res.ok) { lastErr = `HTTP ${res.status}`; continue }
+            const data = Buffer.from(await res.arrayBuffer())
+            if (data.length < 100) { lastErr = '内容为空'; continue }
+            buf = data
+          } catch (e) {
+            lastErr = e instanceof Error ? e.message : String(e)
+          }
+        }
+        if (!buf) throw new Error(`${it.name} 下载失败：${lastErr}`)
+        const tmp = join(dir, it.name + '.part')
+        writeFileSync(tmp, buf)
+        renameSync(tmp, join(dir, it.name))
+      }
+      return { success: true }
+    } catch (e) {
+      return { success: false, error: e instanceof Error ? e.message : String(e) }
+    }
+  })
+  const bobLiveProcs = new Map<string, { proc: ChildProcess; url: string }>()
+  // 应用退出时清掉所有 bob-live 预览进程（否则 python 进程残留占着 8420 端口）
+  app.on('will-quit', () => {
+    for (const rec of bobLiveProcs.values()) {
+      try { rec.proc.kill() } catch { /* ignore */ }
+    }
+    bobLiveProcs.clear()
+  })
+  const startBobLive = async (scriptAbs: string): Promise<{ ok: boolean; url?: string; pid?: number; error?: string }> => {
+    if (!existsSync(scriptAbs)) return { ok: false, error: `找不到脚本：${scriptAbs}` }
+    const py = detectPython()
+    if (!py.ok) return { ok: false, error: '未检测到 Python 3.8+，安装 Python 后重试' }
+    const liveDir = join(BACKEND_DIR, 'bob', 'live')
+    if (!BOB_LIVE_FILES.every(f => existsSync(join(liveDir, f.name)))) return { ok: false, error: '预览组件未下载，请先点「下载预览组件」' }
+    const bobExe = findBobExe()
+    if (!bobExe) return { ok: false, error: '未找到 Bob 主程序，请先下载主程序' }
+    const existing = bobLiveProcs.get(scriptAbs)
+    if (existing && existing.proc.exitCode === null && existing.url) {
+      // 同一脚本已有存活进程：直接复用 URL（调用方会重新打开预览面板），不重启服务
+      return { ok: true, url: existing.url, pid: existing.proc.pid }
+    }
+    if (existing) {
+      try { await killProcessTreeAsync(existing.proc) } catch { /* ignore */ }
+      bobLiveProcs.delete(scriptAbs)
+    }
+    return await new Promise((resolvePromise) => {
+      let settled = false
+      const finish = (r: { ok: boolean; url?: string; pid?: number; error?: string }): void => {
+        if (!settled) { settled = true; resolvePromise(r) }
+      }
+      const proc = spawn(py.cmd[0], [...py.cmd.slice(1), join(liveDir, 'bob-live.py'), scriptAbs, '--json', '--no-open', '--cwd', dirname(scriptAbs)], {
+        cwd: liveDir,
+        env: { ...process.env, BOB: bobExe, PYTHONIOENCODING: 'utf-8' },
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      bobLiveProcs.set(scriptAbs, { proc, url: '' })
+      let out = ''
+      let err = ''
+      const timer = setTimeout(() => {
+        if (!settled) {
+          try { proc.kill() } catch { /* ignore */ }
+          bobLiveProcs.delete(scriptAbs)
+          finish({ ok: false, error: '启动超时：bob-live 未返回链接' })
+        }
+      }, 15000)
+      proc.stdout?.on('data', (d: Buffer) => {
+        out += d.toString('utf-8')
+        const line = out.split(/\r?\n/).find(l => l.trim().startsWith('{'))
+        if (line) {
+          try {
+            const j = JSON.parse(line) as { url?: string }
+            if (j.url) {
+              const rec = bobLiveProcs.get(scriptAbs)
+              if (rec && rec.proc === proc) rec.url = String(j.url)
+              clearTimeout(timer)
+              finish({ ok: true, url: String(j.url), pid: proc.pid })
+            }
+          } catch { /* 等待下一行 */ }
+        }
+      })
+      proc.stderr?.on('data', (d: Buffer) => { err += d.toString('utf-8') })
+      proc.on('exit', (code) => {
+        clearTimeout(timer)
+        if (bobLiveProcs.get(scriptAbs)?.proc === proc) bobLiveProcs.delete(scriptAbs)
+        finish({ ok: false, error: `bob-live 已退出（${code}）${err.trim().slice(-300)}` })
+      })
+      proc.on('error', (e) => {
+        clearTimeout(timer)
+        if (bobLiveProcs.get(scriptAbs)?.proc === proc) bobLiveProcs.delete(scriptAbs)
+        finish({ ok: false, error: e.message })
+      })
+    })
+  }
+  const stopBobLive = async (key: string | null): Promise<{ success: boolean }> => {
+    const entries = key ? (bobLiveProcs.has(key) ? [[key, bobLiveProcs.get(key)!] as const] : []) : [...bobLiveProcs.entries()]
+    for (const [k, p] of entries) {
+      try { await killProcessTreeAsync(p.proc) } catch { /* ignore */ }
+      bobLiveProcs.delete(k)
+    }
+    return { success: true }
+  }
+  ipcMain.handle('bob-live-start', async (_e, scriptPath: string) => {
+    const raw = String(scriptPath || '').trim()
+    if (!raw) return { ok: false, error: '请输入 .pipe 脚本路径' }
+    return startBobLive(isAbsolute(raw) ? raw : resolve(APP_ROOT, raw))
+  })
+  ipcMain.handle('bob-live-stop', async (_e, scriptPath?: string) => {
+    const raw = String(scriptPath || '').trim()
+    return stopBobLive(raw ? (isAbsolute(raw) ? raw : resolve(APP_ROOT, raw)) : null)
+  })
+  // agent 工具 bob_live：脚本路径相对工作区解析；stop=true 停止该脚本的预览进程
+  ipcInternal.handleBobLive = async (workspaceDir, input) => {
+    const raw = String(input?.path ?? '').trim()
+    if (!raw) return { ok: false, error: '缺少 .pipe 脚本路径' }
+    const abs = isAbsolute(raw) ? resolve(raw) : resolve(workspaceDir || '.', raw)
+    if (input?.stop) { await stopBobLive(abs); return { ok: true } }
+    return startBobLive(abs)
+  }
   // 拉取 stable-diffusion.cpp 上游 CUDA 运行时包的「当前状态」：
   // 找到最近一个附带 cudart 资产的 release，取其发布时间与该资产的 sha256；
   // 另外取仓库默认分支最新提交时间作为兜底信号。结果走 GitHub 缓存（30 分钟 TTL），
@@ -4597,6 +4863,80 @@ export function registerIpcHandlers(): void {
     return err
   })
   ipcMain.handle('get-paths', () => ({ models: MODELS_DIR, templates: TEMPLATES_DIR, backend: BACKEND_DIR, chats: CHATS_DIR, chatImages: join(CHAT_ASSETS_DIR, 'images'), chatPdfExports: join(CHAT_ASSETS_DIR, 'pdf_exports'), chatTemplates: CHAT_TEMPLATES_DIR }))
+  // 探测 URL 是否是 PDF（看 Content-Type，跟随重定向，只取前 2KB 头）
+  ipcMain.handle('browser-probe-pdf', async (_e, rawUrl: string) => {
+    const probeOnce = (u: string, depth: number): Promise<{ pdf: boolean; ok: boolean }> => new Promise((resolve) => {
+      let target: URL
+      try { target = new URL(u) } catch { resolve({ pdf: false, ok: false }); return }
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') { resolve({ pdf: false, ok: false }); return }
+      const mod = target.protocol === 'https:' ? https : http
+      const req = mod.get(target.toString(), { headers: { 'User-Agent': 'Mozilla/5.0 llama-studio', Range: 'bytes=0-2047', Accept: 'application/pdf,*/*' }, timeout: 8000 }, (res) => {
+        const status = res.statusCode ?? 0
+        const loc = res.headers.location
+        res.resume()
+        if (status >= 300 && status < 400 && loc && depth < 5) {
+          try {
+            const next = new URL(loc, target).toString()
+            void probeOnce(next, depth + 1).then(resolve)
+          } catch { resolve({ pdf: false, ok: false }) }
+          req.destroy()
+          return
+        }
+        const ct = String(res.headers['content-type'] || '').toLowerCase()
+        req.destroy()
+        // ok=true 表示确实拿到了响应（非 PDF 也是明确答案）；ok=false 才让调用方退回路径启发
+        resolve({ pdf: ct.includes('application/pdf') || ct.includes('application/x-pdf'), ok: status > 0 })
+      })
+      req.on('error', () => resolve({ pdf: false, ok: false }))
+      req.on('timeout', () => { req.destroy(); resolve({ pdf: false, ok: false }) })
+    })
+    return await probeOnce(String(rawUrl || '').trim(), 0)
+  })
+  // 内置浏览器 PDF 预览：主进程抓取二进制（无 CORS 限制），返回 base64 给渲染层用 pdf.js 渲染
+  ipcMain.handle('browser-fetch-binary', async (_e, rawUrl: string) => {
+    const MAX_BYTES = 80 * 1024 * 1024
+    const fetchOnce = (u: string, depth: number): Promise<{ ok: boolean; contentType?: string; base64?: string; finalUrl?: string; error?: string }> =>
+      new Promise((resolve) => {
+        let target: URL
+        try { target = new URL(u) } catch { resolve({ ok: false, error: 'URL 非法' }); return }
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') { resolve({ ok: false, error: '仅支持 http/https' }); return }
+        const mod = target.protocol === 'https:' ? https : http
+        const req = mod.get(target.toString(), { headers: { 'User-Agent': 'Mozilla/5.0 llama-studio', Accept: 'application/pdf,*/*' }, timeout: 30000 }, (res) => {
+          const status = res.statusCode ?? 0
+          const loc = res.headers.location
+          if (status >= 300 && status < 400 && loc && depth < 5) {
+            res.resume()
+            const next = new URL(loc, target).toString()
+            void fetchOnce(next, depth + 1).then(resolve)
+            return
+          }
+          if (status < 200 || status >= 300) {
+            res.resume()
+            resolve({ ok: false, error: `HTTP ${status}` })
+            return
+          }
+          const chunks: Buffer[] = []
+          let total = 0
+          res.on('data', (c: Buffer) => {
+            total += c.length
+            if (total > MAX_BYTES) { req.destroy(); resolve({ ok: false, error: '文件超过 80MB 上限' }); return }
+            chunks.push(c)
+          })
+          res.on('end', () => {
+            resolve({
+              ok: true,
+              contentType: String(res.headers['content-type'] || ''),
+              base64: Buffer.concat(chunks).toString('base64'),
+              finalUrl: target.toString(),
+            })
+          })
+          res.on('error', (err: Error) => resolve({ ok: false, error: err.message }))
+        })
+        req.on('error', (err) => resolve({ ok: false, error: err.message }))
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: '请求超时' }) })
+      })
+    return fetchOnce(String(rawUrl || '').trim(), 0)
+  })
   ipcMain.handle('open-external', (_e, url: string) => {
     try {
       const parsed = new URL(url)
@@ -5241,7 +5581,7 @@ export function registerIpcHandlers(): void {
   })
   ipcMain.handle('get-ui-settings', async () => {
     const s = await loadSettings()
-    return { splashEnabled: s.splashEnabled ?? true, soundEnabled: s.soundEnabled ?? true, notificationSound: s.notificationSound ?? 'minimal', chatSidebarCollapsed: s.chatSidebarCollapsed ?? false, ttsEngine: s.ttsEngine ?? 'system', ttsModelPath: s.ttsModelPath ?? '', ttsVocoderPath: s.ttsVocoderPath ?? '', sttModelPath: s.sttModelPath ?? '', sttMmprojPath: s.sttMmprojPath ?? '', sttPrompt: s.sttPrompt ?? '', sttResult: s.sttResult ?? '', slashCommands: s.slashCommands ?? [] }
+    return { splashEnabled: s.splashEnabled ?? true, soundEnabled: s.soundEnabled ?? true, linkOpenMode: s.linkOpenMode ?? 'system', notificationSound: s.notificationSound ?? 'minimal', chatSidebarCollapsed: s.chatSidebarCollapsed ?? false, ttsEngine: s.ttsEngine ?? 'system', ttsModelPath: s.ttsModelPath ?? '', ttsVocoderPath: s.ttsVocoderPath ?? '', sttModelPath: s.sttModelPath ?? '', sttMmprojPath: s.sttMmprojPath ?? '', sttPrompt: s.sttPrompt ?? '', sttResult: s.sttResult ?? '', slashCommands: s.slashCommands ?? [] }
   })
   ipcMain.handle('set-ui-setting', async (_e, key: string, value: boolean | string) => {
     if (!UI_KEYS.has(key)) return { success: true }
@@ -5445,7 +5785,34 @@ export function registerIpcHandlers(): void {
         const res = await httpFetchText(`${base}${p}`, headers)
         if (res.status >= 200 && res.status < 300) {
           const ids = parseModelIds(res.body)
-          if (ids.length > 0) return { ok: true, baseUrl: base, engine: 'other', modelIds: ids, modelId: ids[0] }
+          if (ids.length > 0) {
+            const out: EndpointProbe = { ok: true, baseUrl: base, engine: 'other', modelIds: ids, modelId: ids[0] }
+            // Strata / vLLM 等兼容端点会在 /v1/models 里给出上下文长度与输入模态：
+            // context_length 或 meta.n_ctx；architecture.input_modalities 含 image 即支持视觉
+            try {
+              const parsed = tryParseJson(res.body) as { data?: Array<{ id?: unknown; context_length?: unknown; meta?: { n_ctx?: unknown }; architecture?: { input_modalities?: unknown } }> } | null
+              const first = (parsed?.data ?? []).find(m => typeof m?.id === 'string' && String(m.id).trim()) ?? parsed?.data?.[0]
+              const ctxRaw = Number(first?.context_length ?? first?.meta?.n_ctx)
+              if (Number.isFinite(ctxRaw) && ctxRaw > 0) out.nCtx = Math.floor(ctxRaw)
+              const mods = first?.architecture?.input_modalities
+              if (Array.isArray(mods)) out.modalities = { vision: mods.map(String).includes('image') }
+            } catch { /* 解析失败忽略 */ }
+            // 兼容 llama.cpp 的 /props（Strata 等也提供）：取服务端真实上下文窗口与模态，拿不到不影响探测
+            const root = base.replace(/\/v1$/i, '')
+            for (const pu of [`${root}/props`, `${base}/props`]) {
+              try {
+                const pr = await httpFetchText(pu, headers)
+                if (pr.status < 200 || pr.status >= 300) continue
+                const props = tryParseJson(pr.body) as Record<string, unknown> | null
+                if (!props) continue
+                const nCtxRaw = props.n_ctx ?? (props.default_generation_settings as Record<string, unknown> | undefined)?.n_ctx
+                if (typeof nCtxRaw === 'number' && nCtxRaw > 0) out.nCtx = nCtxRaw
+                if (props.modalities && typeof props.modalities === 'object') out.modalities = props.modalities as { vision?: boolean; audio?: boolean }
+                if (out.nCtx || out.modalities) { out.engine = 'llamacpp'; break }
+              } catch { /* 忽略该地址 */ }
+            }
+            return out
+          }
           lastError = 'models 列表是空的（可能该端点不支持列模型）'
           continue
         }
@@ -5460,12 +5827,55 @@ export function registerIpcHandlers(): void {
     return { ok: false, baseUrl: base, engine: null, error: `探测 ${base} 失败：${lastError}` }
   }
 
+  // 远程端点探测缓存：每次开跑都会探测 /v1/models 取上下文/视觉，60s 内复用结果减少启动延迟
+  const remoteProbeCache = new Map<string, { at: number; result: EndpointProbe }>()
   async function probeEndpointTarget(t: ProbeTarget): Promise<EndpointProbe> {
     if (typeof t?.port === 'number' && t.port > 0) return probeLocalPort(t.port)
-    return probeRemoteEndpoint(t)
+    const key = `${t?.baseUrl || ''}|${t?.api || ''}|${t?.apiKey || ''}`
+    const hit = remoteProbeCache.get(key)
+    if (hit && Date.now() - hit.at < 60_000) return hit.result
+    const result = await probeRemoteEndpoint(t)
+    if (result.ok) remoteProbeCache.set(key, { at: Date.now(), result })
+    return result
   }
 
   ipcMain.handle('probe-endpoint', (_e, target: ProbeTarget): Promise<EndpointProbe> => probeEndpointTarget(target ?? {}))
+  // 读取本机 Strata 引擎的启动配置（%LOCALAPPDATA%/Strata/install/strata-<model>.json）：
+  // 取 --max-context（真实上下文窗口）与 --vision 标志，供远程端点会话直接使用
+  ipcMain.handle('strata-config', async (_e, modelId?: string) => {
+    try {
+      const base = process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '', 'AppData', 'Local')
+      const installDir = join(base, 'Strata', 'install')
+      if (!existsSync(installDir)) return { ok: false }
+      const want = String(modelId || '').trim().toLowerCase()
+      let best: { path: string; mtime: number; ctx: number; vision: boolean; model: string } | null = null
+      for (const f of readdirSync(installDir)) {
+        if (!/^strata-.*\.json$/i.test(f)) continue
+        const p = join(installDir, f)
+        try {
+          const cfg = JSON.parse(readFileSync(p, 'utf-8')) as { model_name?: string; args?: unknown[] }
+          const args = Array.isArray(cfg.args) ? cfg.args.map(String) : []
+          let ctx = 0
+          for (let i = 0; i < args.length - 1; i++) {
+            if (args[i] === '--max-context' || args[i] === '--ctx-size' || args[i] === '-c') {
+              const n = Number(args[i + 1])
+              if (Number.isFinite(n) && n > 0) ctx = Math.floor(n)
+            }
+          }
+          const vision = args.includes('--vision')
+          const model = String(cfg.model_name || '')
+          const match = !!want && (model.toLowerCase() === want || model.toLowerCase().includes(want) || f.toLowerCase().includes(want))
+          const cand = { path: p, mtime: statSync(p).mtimeMs, ctx, vision, model }
+          if (match) { best = cand; break }
+          if (!best || cand.mtime > best.mtime) best = cand
+        } catch { /* 跳过坏文件 */ }
+      }
+      if (!best) return { ok: false }
+      return { ok: true, contextWindow: best.ctx || undefined, vision: best.vision, model: best.model, configPath: best.path }
+    } catch {
+      return { ok: false }
+    }
+  })
 
   // 接管＝在运行表里挂一条 proc=null 的登记，让指标采集 / 端口反查 / Token 记账都把这个端口
   // 当作本应用在用的服务看待，但登记本身不带任何杀进程的权限（见 stop-model 与 cleanup）。
@@ -7585,6 +7995,27 @@ export function registerIpcHandlers(): void {
   }
   // 渲染层那条通道（legacy 路径）走同一个实现
   ipcMain.handle('read-image', (_e, filePath: string) => ipcInternal.handleReadImage!(filePath))
+  // Bob 3D 工具：主进程执行（backend/bob/<版本>/ 主程序 + 工作区沙箱）
+  ipcInternal.handleBobSpec = (topic) => bobSpec(join(BACKEND_DIR, 'bob'), topic)
+  ipcInternal.handleBobEval = (workspaceDir, input) => bobEval(join(BACKEND_DIR, 'bob'), workspaceDir, input)
+  ipcInternal.handleBobRender = async (workspaceDir, input) => {
+    const r = await bobRender(join(BACKEND_DIR, 'bob'), workspaceDir, input)
+    // 渲染成功且拿到 PNG：存成聊天图片引用，工具结果改成含 imageId 的 JSON，渲染层工具卡据此展示图片
+    if (r.ok && r.imageBase64) {
+      try {
+        const png = Buffer.from(r.imageBase64, 'base64')
+        const saved = ipcInternal.handleSaveBrowserScreenshot?.(png)
+        if (saved?.ref) {
+          return {
+            ok: true,
+            text: JSON.stringify({ ok: true, imageId: saved.ref, note: '渲染图已显示在对话中', report: r.text }),
+            imageBase64: r.imageBase64,
+          }
+        }
+      } catch { /* 存图失败退回纯文本结果 */ }
+    }
+    return r
+  }
 
   // ── 模型自定义 Logo（Agent Code 模型列表）────────────────────────
   // 图片与记录均为运行时用户数据：目录定点在 renderer/public/logos

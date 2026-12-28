@@ -23,8 +23,11 @@ export type WorkspaceEvent =
     prefillTokS?: number
     nDecoded?: number
     nPromptTokens?: number
+    nPromptTokensCache?: number
   }
   | { type: 'run_end' }
+  /** 模型/服务端错误（message_end 的 stopReason=error）；message 为空表示清除上一次错误 */
+  | { type: 'error'; message: string }
   /** pi 原生压缩开始（compaction_start）。手动与自动（threshold / overflow）都会发，
       原先适配层只转发了 end，start 落在 default 被丢掉 —— 自动压缩因此全程静默。
       reason：'manual' | 'threshold' | 'overflow'。 */

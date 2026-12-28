@@ -4,6 +4,7 @@ import type { MousePointerClickIconHandle } from '@animateicons/react/lucide'
 import '../styles/agent-browser.css'
 import { registerBrowserNavigator } from './agent-code/utils/browserController'
 import { useBubbleTip } from './useBubbleTip'
+import BrowserPdfView from './agent-code/agent-preview/BrowserPdfView'
 import { useThemeStore } from '../store/themeStore'
 // 注释工具脚本（?raw 打包为字符串）：webview dom-ready 后 executeJavaScript 注入。
 // 不走 webview preload 属性——preload 仅接受 file: 协议，dev 模式（http 页面）无法加载。
@@ -83,7 +84,37 @@ export function formatAnnotations(list: UiAnnotation[]): string {
   return lines.join('\n')
 }
 
-export default function AgentBrowser({ visible = true, onSendToAgent }: { visible?: boolean; onSendToAgent?: (text: string, label?: string) => void }) {
+/** 网页选区 → 给 Agent 的引用文本 */
+export function formatSelectionText(a: { text: string; url?: string }): string {
+  const quoted = a.text.split(/\r?\n/).map(l => '> ' + l).join('\n')
+  return a.url ? `${quoted}\n\n来源：${a.url}` : quoted
+}
+
+/** URL 是否是 PDF（路径以 .pdf 结尾，忽略查询串与 hash） */
+function isPdfUrl(u: string): boolean {
+  try {
+    const p = new URL(u).pathname
+    return /\.pdf$/i.test(p)
+  } catch {
+    return /\.pdf(?:[?#]|$)/i.test(u)
+  }
+}
+
+/** 综合判断是否 PDF：.pdf 后缀直接认；/pdf/ 路径（如 arXiv）先让主进程校验 Content-Type，
+ *  避免 /pdf/ 路径的 HTML 页被误判；普通 URL 不额外探测（不增加导航延迟） */
+async function detectPdfUrl(u: string): Promise<boolean> {
+  if (isPdfUrl(u)) return true
+  let path = ''
+  try { path = new URL(u).pathname } catch { return false }
+  if (!/\/pdf\//i.test(path) && !/\/pdf$/i.test(path)) return false
+  try {
+    const r = await window.api.probePdfUrl(u)
+    if (r && r.ok) return r.pdf === true
+  } catch { /* 探测失败退回路径启发 */ }
+  return true
+}
+
+export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToInput }: { visible?: boolean; onSendToAgent?: (text: string, label?: string) => void; onQuoteToInput?: (text: string, label?: string) => void }) {
   // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；return 里放一次 {tipNode}）
   const { tipHandlers: tip, tipNode, showTip, hideTip } = useBubbleTip()
   const theme = useThemeStore(s => s.theme)
@@ -91,7 +122,14 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
   themeRef.current = theme
   const sendRef = useRef(onSendToAgent)
   sendRef.current = onSendToAgent
+  const quoteRef = useRef(onQuoteToInput)
+  quoteRef.current = onQuoteToInput
   const [initialUrl, setInitialUrl] = useState('')
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null)
+  const [pdfReloadKey, setPdfReloadKey] = useState(0)
+  // PDF 页码跳转请求（seq 保证同一页重复请求也能触发跳转）
+  const [pdfPageReq, setPdfPageReq] = useState<{ page: number; seq: number } | null>(null)
+  const pdfHostRef = useRef<HTMLDivElement | null>(null)
   const [inputUrl, setInputUrl] = useState('')
   const [title, setTitle] = useState('')
   const [loading, setLoading] = useState(false)
@@ -138,6 +176,28 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
       setError(null)
       setCrashed(false)
       setUnresponsive(false)
+      // PDF 链接：用内置 pdf.js 查看器（文本层可选，支持选区浮层）
+      if (await detectPdfUrl(cmd.url)) {
+        setPdfUrl(cmd.url)
+        setInitialUrl('')
+        if (typeof (cmd as { page?: number }).page === 'number' && (cmd as { page?: number }).page! >= 1) {
+          setPdfPageReq(prev => ({ page: Math.floor((cmd as { page?: number }).page!), seq: (prev?.seq ?? 0) + 1 }))
+        } else {
+          setPdfPageReq(null)
+        }
+        const outcome = new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          const timer = setTimeout(() => resolve({ ok: false, error: '页面加载超时' }), 25000)
+          pendingNavRef.current = { resolve, timer, url: cmd.url }
+        })
+        const r = await outcome
+        return {
+          ok: r.ok,
+          url: cmd.url,
+          title: r.ok ? (titleRef.current || cmd.title || '') : undefined,
+          ...(r.error ? { error: r.error } : {})
+        }
+      }
+      setPdfUrl(null)
       const wv = webviewRef.current
       const outcome = new Promise<{ ok: boolean; error?: string }>((resolve) => {
         const timer = setTimeout(() => resolve({ ok: false, error: '页面加载超时' }), 25000)
@@ -214,7 +274,15 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
         return
       }
       try {
-        const snap = await wv.executeJavaScript('window.__agentAnnotate && window.__agentAnnotate.snapshot()')
+        const polled = await wv.executeJavaScript('window.__agentAnnotate ? { snap: window.__agentAnnotate.snapshot(), act: window.__agentAnnotate.takeSelectionAction ? window.__agentAnnotate.takeSelectionAction() : null } : null')
+        const snap = polled && polled.snap
+        const act = polled && polled.act
+        if (act && act.text && !stopped) {
+          const text = formatSelectionText(act)
+          const label = `网页选区 · ${String(act.text).replace(/\s+/g, ' ').slice(0, 14)}`
+          if (act.type === 'send') sendRef.current?.(text, label)
+          else if (act.type === 'quote') quoteRef.current?.(text, label)
+        }
         if (snap && !stopped) {
           activeNow = !!snap.active
           setAnnotateActive(prev => prev === activeNow ? prev : activeNow)
@@ -238,7 +306,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
           if (next.length === 0) autoSent = false
         }
       } catch {}
-      if (!stopped) timer = setTimeout(() => void tick(), activeNow ? 250 : 800)
+      if (!stopped) timer = setTimeout(() => void tick(), activeNow ? 250 : 400)
     }
     void tick()
     return () => { stopped = true; if (timer) clearTimeout(timer) }
@@ -292,11 +360,33 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
       // browser_show 回执：加载失败（不伪装成功）
       settleNav({ ok: false, error: e.errorDescription ? `页面加载失败：${e.errorDescription}` : `页面加载失败（错误码 ${e.errorCode}）` })
     }
-    // 拦截新窗口：在当前 webview 中打开
+    // PDF 链接同步判定（.pdf 后缀或 /pdf/ 路径，如 arXiv）：命中则转内置 PDF 查看器
+    const syncPdfHeuristic = (u: string): boolean => {
+      if (isPdfUrl(u)) return true
+      try {
+        const path = new URL(u).pathname
+        return /\/pdf\//i.test(path) || /\/pdf$/i.test(path)
+      } catch { return false }
+    }
+    const openPdfViewer = (u: string): void => {
+      setInputUrl(u)
+      setError(null)
+      setPdfUrl(u)
+      setInitialUrl('')
+    }
+    // 页面内点击链接要跳到 PDF：拦下 webview 原生导航，改走 PDF 查看器
+    const onWillNavigate = (e: any) => {
+      const u = e.url
+      if (!u || u === 'about:blank') return
+      if (syncPdfHeuristic(u)) { e.preventDefault(); openPdfViewer(u) }
+    }
+    // 拦截新窗口：在当前 webview 中打开（PDF 则走查看器）
     const onNewWindow = (e: any) => {
       e.preventDefault()
       const targetUrl = e.url
-      if (targetUrl) wv.loadURL(targetUrl).catch(() => {})
+      if (!targetUrl) return
+      if (syncPdfHeuristic(targetUrl)) { openPdfViewer(targetUrl); return }
+      wv.loadURL(targetUrl).catch(() => {})
     }
     // 渲染进程崩溃恢复
     const onCrashed = () => {
@@ -320,6 +410,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     wv.addEventListener('page-title-updated', onTitleUpdate)
     wv.addEventListener('did-fail-load', onFailLoad)
     wv.addEventListener('new-window', onNewWindow)
+    wv.addEventListener('will-navigate', onWillNavigate)
     wv.addEventListener('crashed', onCrashed)
     wv.addEventListener('unresponsive', onUnresponsive)
     wv.addEventListener('responsive', onResponsive)
@@ -344,6 +435,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
       wv.removeEventListener('page-title-updated', onTitleUpdate)
       wv.removeEventListener('did-fail-load', onFailLoad)
       wv.removeEventListener('new-window', onNewWindow)
+    wv.removeEventListener('will-navigate', onWillNavigate)
       wv.removeEventListener('crashed', onCrashed)
       wv.removeEventListener('unresponsive', onUnresponsive)
       wv.removeEventListener('responsive', onResponsive)
@@ -379,6 +471,30 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     }
   }, [visible])
 
+  // PDF 视图激活时把它的窗口矩形上报主进程，供 browser_screenshot 截主窗口后裁剪
+  useEffect(() => {
+    const el = pdfHostRef.current
+    if (!pdfUrl || !visible || !el) {
+      void window.api.piAgent.browserSetPdfView(false).catch(() => {})
+      return
+    }
+    const report = () => {
+      const r = el.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) {
+        void window.api.piAgent.browserSetPdfView(true, { x: r.left, y: r.top, w: r.width, h: r.height }).catch(() => {})
+      }
+    }
+    report()
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    window.addEventListener('resize', report)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', report)
+      void window.api.piAgent.browserSetPdfView(false).catch(() => {})
+    }
+  }, [pdfUrl, visible])
+
   // 崩溃后重新加载
   const handleRecover = useCallback(() => {
     setCrashed(false)
@@ -393,7 +509,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     }
   }, [inputUrl, initialUrl])
 
-  const navigate = useCallback((targetUrl?: string) => {
+  const navigate = useCallback(async (targetUrl?: string) => {
     let final = (targetUrl ?? inputUrl).trim()
     if (!final) return
     if (!/^https?:\/\//i.test(final)) {
@@ -405,6 +521,12 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     }
     setInputUrl(final)
     setError(null)
+    if (await detectPdfUrl(final)) {
+      setPdfUrl(final)
+      setInitialUrl('')
+      return
+    }
+    setPdfUrl(null)
     const wv = webviewRef.current
     if (wv) {
       wv.loadURL(final).catch(() => { /* 忽略重定向引起的 ERR_ABORTED */ })
@@ -459,16 +581,16 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
     <div className="agent-browser">
       {tipNode}
       <div className="agent-browser-toolbar">
-        <button className="agent-browser-nav-btn" onClick={goBack} disabled={!canGoBack}>
+        <button className="agent-browser-nav-btn" onClick={goBack} disabled={!canGoBack || !!pdfUrl}>
           <ArrowLeftIcon size={14} />
         </button>
-        <button className="agent-browser-nav-btn" onClick={goForward} disabled={!canGoForward}>
+        <button className="agent-browser-nav-btn" onClick={goForward} disabled={!canGoForward || !!pdfUrl}>
           <ArrowRightIcon size={14} />
         </button>
-        <button className="agent-browser-nav-btn" onClick={loading ? stop : reload} aria-label={loading ? '停止加载' : '重新加载'} {...tip(loading ? '停止加载' : '重新加载')}>
+        <button className="agent-browser-nav-btn" onClick={() => { if (pdfUrl) { setPdfReloadKey(k => k + 1); return } loading ? stop() : reload() }} aria-label={loading ? '停止加载' : '重新加载'} {...tip(loading ? '停止加载' : '重新加载')}>
           {loading ? <XIcon size={14} /> : <RefreshCwIcon size={14} />}
         </button>
-        <button className="agent-browser-nav-btn" onClick={() => { try { webviewRef.current?.stop() } catch {} setInitialUrl(''); setInputUrl(''); setTitle(''); setError(null); setCanGoBack(false); setCanGoForward(false) }}>
+        <button className="agent-browser-nav-btn" onClick={() => { try { webviewRef.current?.stop() } catch {} setPdfUrl(null); setInitialUrl(''); setInputUrl(''); setTitle(''); setError(null); setCanGoBack(false); setCanGoForward(false) }}>
           <HouseIcon size={14} />
         </button>
         <div className="agent-browser-urlbar">
@@ -512,7 +634,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
         </div>
       </div>
       {title && <div className="agent-browser-title" {...tip(title)}>{title}</div>}
-      {initialUrl ? (
+      {(pdfUrl || initialUrl) ? (
         <>
           {error && <div className="agent-browser-error">{error}</div>}
           {crashed && (
@@ -531,16 +653,32 @@ export default function AgentBrowser({ visible = true, onSendToAgent }: { visibl
           {/* 面板隐藏时卸载 webview：销毁 guest 渲染进程，停止页面渲染/解码/动画
               （display:none 不会暂停 webview 渲染，重型页面会持续占用 CPU/GPU）；
               浏览器会话状态（URL/标题/缩放/注释）都在 React state，切回后重新挂载自动加载 */}
-          {visible && (
-          <webview
-            ref={webviewRef as any}
-            className="agent-browser-webview"
-            src={initialUrl}
-            partition="persist:agent-browser"
-            /* @ts-ignore */
-            allowpopups="true"
-          />
-          )}
+          {visible && (pdfUrl ? (
+            <div className="agent-browser-pdf-host" ref={pdfHostRef} style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
+            <BrowserPdfView
+              key={`${pdfUrl}#${pdfReloadKey}`}
+              url={pdfUrl}
+              zoom={zoom}
+              page={pdfPageReq?.page}
+              pageSeq={pdfPageReq?.seq}
+              onSendToAgent={(text, label) => sendRef.current?.(text, label)}
+              onQuoteToInput={(text, label) => quoteRef.current?.(text, label)}
+              onLoad={(r) => {
+                if (r.ok && r.title) { titleRef.current = r.title; setTitle(r.title) }
+                settleNav(r.ok ? { ok: true, url: pdfUrl, title: r.title } : { ok: false, error: r.error || 'PDF 加载失败' })
+              }}
+            />
+            </div>
+          ) : (
+            <webview
+              ref={webviewRef as any}
+              className="agent-browser-webview"
+              src={initialUrl}
+              partition="persist:agent-browser"
+              /* @ts-ignore */
+              allowpopups="true"
+            />
+          ))}
         </>
       ) : (
         <div className="agent-browser-empty">输入网址或搜索关键词后按 Enter</div>

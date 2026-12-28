@@ -59,19 +59,14 @@ const EChartsCanvas = forwardRef<EChartsCanvasHandle, Props>(function EChartsCan
       // 给它一个临时可见尺寸再 init，随后 ResizeObserver 会用真实尺寸 resize 修正。
       const zeroW = el.clientWidth === 0
       const zeroH = el.clientHeight === 0
-      if (zeroW || zeroH) {
-        el.style.width = el.clientWidth ? '' : '300px'
-        el.style.height = el.clientHeight ? '' : '150px'
-      }
-      try {
-        chart = echarts.init(el, isDark ? 'dark' : undefined, {
-          renderer: 'canvas',
-        })
-      } finally {
-        // 立刻清掉内联临时尺寸，恢复 CSS 的 100% / height，让 ResizeObserver 接管真实尺寸
-        if (zeroW) el.style.width = ''
-        if (zeroH) el.style.height = ''
-      }
+      // 0 尺寸（display:none 隐藏页/折叠容器）时用临时宽高初始化：传进 opts 的宽高
+      // 让 echarts 不再刷 "Can't get DOM width or height" 警告；ResizeObserver 首次
+      // 拿到真实尺寸时用显式宽高 resize，替换掉这份临时尺寸
+      chart = echarts.init(el, isDark ? 'dark' : undefined, {
+        renderer: 'canvas',
+        ...(zeroW ? { width: 300 } : {}),
+        ...(zeroH ? { height: height || 150 } : {}),
+      })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       return
@@ -84,7 +79,11 @@ const EChartsCanvas = forwardRef<EChartsCanvasHandle, Props>(function EChartsCan
     let timer = 0
     const ro = new ResizeObserver(() => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => chart.resize(), 120)
+      timer = window.setTimeout(() => {
+        const w = el.clientWidth
+        const h = el.clientHeight
+        if (w > 0 && h > 0) chart.resize({ width: w, height: h })
+      }, 120)
     })
     ro.observe(el)
     return () => {

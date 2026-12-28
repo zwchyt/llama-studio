@@ -4,7 +4,7 @@
 /** 显示 HTML / 打开网址 / 打开项目里已写好的 HTML 文件 */
 export type BrowserShowInput =
   | { type: 'html'; html: string; title?: string }
-  | { type: 'url'; url: string; title?: string }
+  | { type: 'url'; url: string; title?: string; /** PDF 链接：打开后跳到指定页（1 开始） */ page?: number }
   | { type: 'file'; path: string; title?: string }
 
 /** browser_show 返回（也是渲染进程导航回执的形状） */
@@ -39,4 +39,6 @@ export type BrowserNavigateCommand = {
   kind: 'html' | 'url' | 'file'
   url: string
   title?: string
+  /** PDF 链接：打开后跳到指定页（1 开始） */
+  page?: number
 }

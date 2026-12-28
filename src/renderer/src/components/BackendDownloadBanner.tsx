@@ -35,6 +35,7 @@ export default function BackendDownloadBanner() {
   if (backendBannerVisible) return null
   const p = downloadProgress
   const engine = p.engine ?? 'llamacpp'
+  const engineLabel = p.name?.toLowerCase().startsWith('bob-') ? 'Bob' : (ENGINE_LABELS[engine] ?? engine)
   const paused = p.phase === 'paused'
   // 速度与剩余时间（主进程每 200ms 上报一次瞬时速度）
   let speedText = ''
@@ -61,7 +62,7 @@ export default function BackendDownloadBanner() {
       {tipNode}
       <span className="ub-badge">
         <Loader2 size={11} className={paused ? '' : 'spin'} />
-        {ENGINE_LABELS[engine] ?? engine}
+        {engineLabel}
       </span>
       <div className="ub-actions">
         <span>{phaseText}</span>

@@ -1,6 +1,6 @@
 // ── 工具注册中心（类似 textgen 的 tool_use.py + 各 tools/*.py）────
 import type { ComponentType } from 'react'
-import { Eye, FilePlus2, Pencil, Search, FileSearch, TerminalSquare, Clock, HelpCircle, FileText, Trash2, List, ListChecks, FolderOpen, Layers, Lightbulb, Sparkles, Zap, BookOpen, Globe, Camera, Image as ImageIcon } from 'lucide-react'
+import { Eye, FilePlus2, Pencil, Search, FileSearch, TerminalSquare, Clock, HelpCircle, FileText, Trash2, List, ListChecks, FolderOpen, Layers, Lightbulb, Sparkles, Zap, BookOpen, Globe, Camera, Image as ImageIcon, Box } from 'lucide-react'
 import { agentConfig } from './agentConfig'
 
 export interface ToolDefinition {
@@ -56,6 +56,10 @@ export const TOOL_METAS: Record<string, ToolMeta> = {
   browser_show:    { kind: 'other',  label: '网页预览', verb: '打开页面中', icon: Globe,        readOnly: true,  needsApproval: false, canUndo: false },
   browser_screenshot: { kind: 'other', label: '页面截图', verb: '截图中', icon: Camera,        readOnly: true,  needsApproval: false, canUndo: false },
   view_image:      { kind: 'read',   label: '查看图片', verb: '读取图片中', icon: ImageIcon,  readOnly: true,  needsApproval: false, canUndo: false },
+  bob_spec:        { kind: 'read',   label: 'Bob 语言规范', verb: '查看规范中', icon: BookOpen, readOnly: true, needsApproval: false, canUndo: false },
+  bob_eval:        { kind: 'execute', label: 'Bob 校验/导出', verb: 'Bob 校验中', icon: Box,    readOnly: false, needsApproval: false, canUndo: false },
+  bob_render:      { kind: 'execute', label: 'Bob 渲染', verb: 'Bob 渲染中', icon: ImageIcon, readOnly: false, needsApproval: false, canUndo: false },
+  bob_live:        { kind: 'execute', label: 'Bob 实时预览', verb: '启动 3D 预览中', icon: Globe, readOnly: false, needsApproval: false, canUndo: false },
 }
 
 // 派生集合（替代原先散落在 AgentCodeView 里的字符串 Set）

@@ -568,6 +568,8 @@ export interface AgentSession {
   /** 上下文摘要/压缩记忆：超过预算高水位时，最早若干轮对话被模型压缩为摘要。
       发送时以摘要替代被覆盖的最早连续前缀消息，无此字段的旧会话不受影响。 */
   memory?: AgentSessionMemory
+  /** F6 上下文面板的累计统计（请求数 / 累计 tokens），跨切换会话与重启保留 */
+  stats?: { requests?: number; tokens?: number }
 }
 
 /** 单次压缩的元数据记录（append-only 日志，最新在后）。

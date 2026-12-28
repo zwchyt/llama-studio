@@ -272,6 +272,8 @@ export default function AgentCodeView() {
     scrollToBottom: scroll.scrollToBottom,
     // view_image 执行完自动在右侧预览列展开这张图（见 useAgentLoop 里的 openPreviewRef）
     openPreview: previewDomain.openPreview,
+    setReqCount: ui.setReqCount,
+    setCumTokens: ui.setCumTokens,
   }))
 
   // ── 语音朗读（纯聊天模式的消息行用）──

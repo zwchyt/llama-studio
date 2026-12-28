@@ -64,7 +64,18 @@ export const PI_FILE_REF_GUIDANCE: string[] = [
   '- 只在确实指向具体文件时写，不要给普通名词硬套路径来「制造」链接。',
 ]
 
-export const AGENT_SYSTEM_GUIDANCE = [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING, ...PI_FILE_REF_GUIDANCE]
+// ===== 3D 建模（Bob）路由 =====
+// 语法与示例都在知识库「Bob-3D建模使用参考」里，这里只写路由与调用方式，不塞规范正文。
+export const PI_BOB_ROUTING: string[] = [
+  '## 3D 建模（Bob）',
+  '- 用户要做 3D 模型、3D 打印件、GLB/STL/OBJ/3MF 导出或 3D 渲染图时：先用 knowledge_list → knowledge_overview 选「Bob-3D建模使用参考」库，再 knowledge_search 检索对应规范与示例（关键词如「快速上手」「基础形状」「材质灯光」「示例」），严格照示例写 .pipe 脚本。',
+  '- Bob 可执行文件在应用根目录 backend/bob/<版本>/（如 backend/bob/v1.3.3/）：bob-windows-x86_64.exe（主程序）、bob-gpu-windows-x86_64.exe（GPU 渲染）、bob-fbx-windows-x86_64.exe（FBX 导出）；PATH 里没有 bob 时用完整路径调用。',
+  '- 流程：用 Write 把 .pipe 写到工作区 bob-out/（已 gitignore，不进仓库）→ bob_eval(path) 校验，修到无警告且 WT=ok → bob_live(path) 在内置浏览器面板看 3D 实时预览（可旋转/保存自动更新；不可用时用 bob_render(path, preview:true) 看静态图）→ 需要成图或导出再 bob_render / bob_eval(path, out:["model.glb"])；输出统一落在 bob-out/ 下。',
+  '- 最终交付前再调用一次 bob_live(path)，确保 3D 实时预览面板是打开状态（用户可能中途关掉面板）。',
+  '- 语法不确定用 bob_spec(topic) 按需查规范（如 materials/scene/anim/rig/gear），不要一次拉全量；也可用 Bash 直接调 backend/bob/<版本>/bob-windows-x86_64.exe。',
+]
+
+export const AGENT_SYSTEM_GUIDANCE = [...PI_TOOL_GUIDANCE, ...PI_CHART_ROUTING, ...PI_BOB_ROUTING, ...PI_FILE_REF_GUIDANCE]
 
 // 纯聊天模式的系统提示词：整段**替换** pi 的默认提示词（不是追加）。
 // 必须替换——pi 的默认提示词是给编码 agent 写的，里面有两句会直接误导模型：

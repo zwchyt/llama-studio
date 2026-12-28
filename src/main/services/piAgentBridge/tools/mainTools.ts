@@ -20,6 +20,11 @@ import { createExecute as createKnowledgeListExecute } from '../../../../rendere
 import { createExecute as createKnowledgeOverviewExecute } from '../../../../renderer/src/tools/KnowledgeOverviewTool/KnowledgeOverviewTool'
 import { createExecute as createKnowledgeSearchExecute } from '../../../../renderer/src/tools/KnowledgeSearchTool/KnowledgeSearchTool'
 import { createExecute as createKnowledgeReadExecute } from '../../../../renderer/src/tools/KnowledgeReadTool/KnowledgeReadTool'
+// Bob 3D 工具的规范目录（renderer/src/tools，tsconfig.node.json 已纳入主进程工程）
+import { definition as bobSpecDef, promptSnippet as bobSpecSnippet } from '../../../../renderer/src/tools/BobSpecTool'
+import { definition as bobEvalDef, promptSnippet as bobEvalSnippet, promptGuidelines as bobEvalGuidelines } from '../../../../renderer/src/tools/BobEvalTool'
+import { definition as bobRenderDef, promptSnippet as bobRenderSnippet, promptGuidelines as bobRenderGuidelines } from '../../../../renderer/src/tools/BobRenderTool'
+import { definition as bobLiveDef, promptSnippet as bobLiveSnippet, promptGuidelines as bobLiveGuidelines } from '../../../../renderer/src/tools/BobLiveTool'
 
 export interface MainToolExecutors {
   readFile(
@@ -129,6 +134,14 @@ export interface MainToolExecutors {
   readImage(filePath: string): Promise<
     { ok: true; base64: string; mimeType: string; bytes: number; path: string } | { ok: false; error: string }
   >
+  /** Bob 3D：读取语言规范（bob spec） */
+  bobSpec(topic?: string): Promise<{ ok: boolean; text: string }>
+  /** Bob 3D：校验 .pipe 并导出/渲染（bob eval --json） */
+  bobEval(workspaceDir: string, input: { path: string; out?: string[]; render?: string; preview?: boolean; scene?: boolean; full?: boolean }): Promise<{ ok: boolean; text: string }>
+  /** Bob 3D：渲染出图（bob eval --render），返回 PNG base64 供图片回灌 */
+  bobRender(workspaceDir: string, input: { path: string; out?: string; preview?: boolean; size?: string; spp?: number; fast?: boolean }): Promise<{ ok: boolean; text: string; imageBase64?: string }>
+  /** Bob 3D：启动/停止 bob-live 实时预览（agent 的 bob_live 工具，由主进程启动服务） */
+  bobLive(workspaceDir: string, input: { path: string; stop?: boolean }): Promise<{ ok: boolean; url?: string; error?: string }>
   /** 破坏性操作审批（由 IPC 层提供实现；未提供则放行） */
   approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>
   /** 记录撤销备份（content=null 表示原文件不存在，撤销时删除文件） */
@@ -1476,7 +1489,7 @@ export async function createMainTools(exec: MainToolExecutors, ctx?: CreateMainT
       '在应用内浏览器预览区打开一个页面。' +
       '最常见的用法：你刚用 Write 把 HTML 写进项目，就用 type:"file" + 那个文件路径直接打开（不要把源码再传一遍）。' +
       '没有落盘的 HTML 片段用 type:"html"；打开网站用 type:"url"（仅 http/https）。' +
-      '此工具只显示页面，不能点击、填写、读取网页内容或执行网页操作；始终复用同一个预览区，不会开新标签页。',
+      '此工具只显示页面，不能点击、填写、读取网页内容或执行网页操作；始终复用同一个预览区，不会开新标签页。PDF 链接可用 page 指定页码直接跳转。',
     parameters: {
       type: 'object',
       properties: {
@@ -1491,6 +1504,7 @@ export async function createMainTools(exec: MainToolExecutors, ctx?: CreateMainT
           description: 'type=html 时的完整 HTML 文档（未落盘的临时片段才用它；单文件、样式脚本内联）。'
         },
         url: { type: 'string', description: 'type=url 时的网址，必须以 http:// 或 https:// 开头。' },
+        page: { type: 'number', description: '仅 PDF 链接有效：打开后跳到第几页（1 开始）；配合 browser_screenshot 可查看该页内容。' },
         title: { type: 'string', description: '可选，给预览页显示的名称。' }
       },
       required: ['type']
@@ -1500,6 +1514,7 @@ export async function createMainTools(exec: MainToolExecutors, ctx?: CreateMainT
       '- 展示网页前先 Write 出 .html 文件，再用 browser_show(type:"file", path: 同一个路径) 打开；不要把整份源码塞进参数重复传。',
       '- 打开用户给的网址用 type:"url"；只有临时想看一小段 HTML 才用 type:"html"。',
       '- 需要看渲染结果或核对视觉效果时，再用 browser_screenshot 截图；面板被关掉时该工具会自己重新打开。',
+      '- PDF 链接（.pdf 或 /pdf/ 路径）会在内置 PDF 查看器打开；用 page 指定页码直接跳转，再 browser_screenshot 查看该页。',
       '- 这两个工具只能显示与截图，不能操作网页（点击/输入/抓取 DOM），不要规划网页交互步骤。',
     ],
     execute: async (args) => {
@@ -1511,7 +1526,7 @@ export async function createMainTools(exec: MainToolExecutors, ctx?: CreateMainT
           : args.type === 'html'
             ? { type: 'html', html: String(args.html ?? ''), ...titleArg }
             : args.type === 'url'
-              ? { type: 'url', url: String(args.url ?? ''), ...titleArg }
+              ? { type: 'url', url: String(args.url ?? ''), ...titleArg, ...(typeof args.page === 'number' && args.page >= 1 ? { page: Math.floor(args.page) } : {}) }
               : null
       if (!input) return JSON.stringify({ ok: false, error: 'type 只能是 "file"、"html" 或 "url"' })
       const res: BrowserShowResult = await exec.browserShow(input)
@@ -1588,5 +1603,82 @@ export async function createMainTools(exec: MainToolExecutors, ctx?: CreateMainT
     }
   })
 
-  return [getDatetime, webSearch, webSearchBing, fetchWebpage, ...(knowledgeList && knowledgeOverview && knowledgeSearch && knowledgeRead ? [knowledgeList, knowledgeOverview, knowledgeSearch, knowledgeRead] : []), read, bash, write, edit, glob, grep, ripgrep, listDir, deleteTool, todoWrite, taskGet, taskList, askUserQuestion, reflect, codeSearch, analyzeDir, browserShow, browserScreenshot, viewImage]
+  // ── Bob 3D 工具（bob_spec / bob_eval / bob_render）──
+  // 定义/参数/提示语来自 renderer/src/tools 下的规范目录；执行走主进程 bobService（工作区沙箱）。
+  const bobSpec: ToolDefinition = make({
+    ...bobSpecDef,
+    label: 'Bob 语言规范',
+    promptSnippet: bobSpecSnippet,
+    execute: async (args) => {
+      const r = await exec.bobSpec(typeof args.topic === 'string' ? args.topic : undefined)
+      return r.text
+    }
+  })
+
+  const bobEval: ToolDefinition = make({
+    ...bobEvalDef,
+    label: 'Bob 校验/导出',
+    promptSnippet: bobEvalSnippet,
+    promptGuidelines: bobEvalGuidelines,
+    execute: async (args) => {
+      const ws = ctx?.workspaceDir ?? '.'
+      const outRaw = args.out
+      const out = Array.isArray(outRaw) ? outRaw.map(String) : typeof outRaw === 'string' ? [outRaw] : undefined
+      const r = await exec.bobEval(ws, {
+        path: String(args.path ?? ''),
+        out,
+        render: typeof args.render === 'string' ? args.render : undefined,
+        preview: args.preview === true,
+        scene: args.scene === true,
+        full: args.full === true,
+      })
+      return r.text
+    }
+  })
+
+  const bobRender: ToolDefinition = make({
+    ...bobRenderDef,
+    label: 'Bob 渲染',
+    promptSnippet: bobRenderSnippet,
+    promptGuidelines: bobRenderGuidelines,
+    execute: async (args) => {
+      const ws = ctx?.workspaceDir ?? '.'
+      const r = await exec.bobRender(ws, {
+        path: String(args.path ?? ''),
+        out: typeof args.out === 'string' ? args.out : undefined,
+        preview: args.preview === true,
+        size: typeof args.size === 'string' ? args.size : undefined,
+        spp: typeof args.spp === 'number' ? args.spp : undefined,
+        fast: args.fast === true,
+      })
+      if (r.imageBase64 && ctx?.vision === true) {
+        return { text: r.text, images: [{ data: r.imageBase64, mimeType: 'image/png' }] }
+      }
+      return r.text
+    }
+  })
+
+  const bobLive: ToolDefinition = make({
+    ...bobLiveDef,
+    label: 'Bob 实时预览',
+    promptSnippet: bobLiveSnippet,
+    promptGuidelines: bobLiveGuidelines,
+    execute: async (args) => {
+      const ws = ctx?.workspaceDir ?? '.'
+      const r = await exec.bobLive(ws, { path: String(args.path ?? ''), stop: args.stop === true })
+      if (!r.ok) return `❌ bob_live 失败：${r.error || '未知错误'}`
+      if (args.stop === true) return '已停止 bob-live 实时预览。'
+      const url = r.url || ''
+      let opened = false
+      if (url && exec.browserShow) {
+        try {
+          const res = await exec.browserShow({ type: 'url', url, title: 'Bob 3D 实时预览' })
+          opened = res?.ok === true
+        } catch { /* ignore */ }
+      }
+      return `✅ 已启动 bob-live 实时预览：${url}\n${opened ? '已在内置浏览器预览面板打开 3D 视图（可旋转/缩放，保存 .pipe 后自动更新）。' : '内置浏览器面板打开失败，可手动访问上面的链接。'}`
+    }
+  })
+
+  return [getDatetime, webSearch, webSearchBing, fetchWebpage, ...(knowledgeList && knowledgeOverview && knowledgeSearch && knowledgeRead ? [knowledgeList, knowledgeOverview, knowledgeSearch, knowledgeRead] : []), read, bash, write, edit, glob, grep, ripgrep, listDir, deleteTool, todoWrite, taskGet, taskList, askUserQuestion, reflect, codeSearch, analyzeDir, browserShow, browserScreenshot, viewImage, bobSpec, bobEval, bobRender, bobLive]
 }

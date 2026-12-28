@@ -124,19 +124,30 @@ export class PiEventAdapter {
       return
     }
     case 'turn_end': {
-      const msg = ev.message as { usage?: { input?: number; output?: number } } | undefined
+      const msg = ev.message as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number } } | undefined
       const usage = msg?.usage
+      // 完整 prompt tokens = input + cacheRead + cacheWrite（pi 的 input 已扣除缓存命中）
       sink.emit({
         type: 'turn_end',
         turnIndex: Number(ev.turnIndex ?? 0),
-        promptTokens: typeof usage?.input === 'number' ? usage.input : 0,
+        promptTokens: (typeof usage?.input === 'number' ? usage.input : 0) + (typeof usage?.cacheRead === 'number' ? usage.cacheRead : 0) + (typeof usage?.cacheWrite === 'number' ? usage.cacheWrite : 0),
         completionTokens: typeof usage?.output === 'number' ? usage.output : 0
       })
       return
     }
+    case 'message_end': {
+      // 模型/服务端错误：pi 的 assistant 消息 stopReason=error 带 errorMessage（如 400/500），
+      // 原先这里不处理、ClientSink 又丢弃 error 事件，界面只能落到「(模型未返回内容)」。
+      const msg = ev.message as { role?: string; stopReason?: string; errorMessage?: string } | undefined
+      if (msg && msg.role === 'assistant') {
+        if (msg.stopReason === 'error') sink.emit({ type: 'error', message: String(msg.errorMessage || '模型请求失败') })
+        else sink.emit({ type: 'error', message: '' })
+      }
+      return
+    }
     case 'provider_metrics': {
-      const out: { type: 'provider_metrics'; decodeTokS?: number; prefillTokS?: number; nDecoded?: number; nPromptTokens?: number } = { type: 'provider_metrics' }
-      for (const key of ['decodeTokS', 'prefillTokS', 'nDecoded', 'nPromptTokens'] as const) {
+      const out: { type: 'provider_metrics'; decodeTokS?: number; prefillTokS?: number; nDecoded?: number; nPromptTokens?: number; nPromptTokensCache?: number } = { type: 'provider_metrics' }
+      for (const key of ['decodeTokS', 'prefillTokS', 'nDecoded', 'nPromptTokens', 'nPromptTokensCache'] as const) {
         const v = ev[key]
         if (typeof v === 'number' && Number.isFinite(v)) out[key] = v
       }

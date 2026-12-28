@@ -37,6 +37,7 @@
     },
   }
   let theme = 'light'
+  let selBarThemeHook = null
   const STORAGE_KEY = 'agentAnnotate:v1'
 
   // ── 设置（localStorage 持久化，7 天有效）──
@@ -47,6 +48,7 @@
     color: DEFAULT_COLOR,
     clearOnCopy: false,
     blockInteractions: true,
+    selectionBar: true,
   }
   const loadSettings = () => {
     try {
@@ -441,18 +443,26 @@
   blockChk.checked = settings.blockInteractions
   blockChk.onchange = () => { settings.blockInteractions = blockChk.checked; saveSettings() }
   stBlock.appendChild(blockChk)
+  // 选区浮层（普通选中文字后弹出「发送给 Agent / 引用到输入框 / 添加注释」）
+  const stSelBar = stRow('选区浮层')
+  const selBarChk = $('input', { cursor: 'pointer' })
+  selBarChk.type = 'checkbox'
+  selBarChk.checked = settings.selectionBar
+  selBarChk.onchange = () => { settings.selectionBar = selBarChk.checked; saveSettings(); if (!selBarChk.checked) hideSelBar() }
+  stSelBar.appendChild(selBarChk)
   const stClose = $('button', {
     width: '100%', marginTop: '2px', padding: '5px 0', border: 'none', borderRadius: '6px',
     background: 'rgba(255,255,255,.1)', color: '#cbd5e1', font: '11px system-ui, sans-serif', cursor: 'pointer',
   })
   stClose.textContent = '关闭'
   stClose.onclick = () => { settingsPanel.style.display = 'none' }
-  settingsPanel.append(stTitle, stReact, stColor, stCopy, stBlock, stClose)
+  settingsPanel.append(stTitle, stReact, stColor, stCopy, stBlock, stSelBar, stClose)
   const openSettingsPanel = () => {
     paintRadios()
     colorInput.value = settings.color
     copyChk.checked = settings.clearOnCopy
     blockChk.checked = settings.blockInteractions
+    selBarChk.checked = settings.selectionBar
     settingsPanel.style.display = 'block'
     // 定位：工具栏上方
     const tb = toolbar.getBoundingClientRect()
@@ -529,6 +539,7 @@
     tooltip.style.border = '1px solid ' + p.border
     toastEl.style.background = p.bg
     toastEl.style.color = p.text
+    if (selBarThemeHook) selBarThemeHook(p)
   }
   applyTheme('light')
 
@@ -1053,6 +1064,111 @@
     }
   } catch {}
 
+  // ── 选区浮层：普通选中文字后弹出「发送给 Agent / 引用到输入框 / 添加注释」 ──
+  // 不依赖注释模式；注释模式激活时由原有注释面板接管（避免两套浮层同时出现）。
+  let selectionAction = null
+  const selBar = $('div', {
+    position: 'fixed', zIndex: '2147483647', display: 'none', alignItems: 'center', gap: '4px',
+    padding: '4px', borderRadius: '8px', background: PALETTE[theme].bg,
+    border: '1px solid ' + PALETTE[theme].border, boxShadow: PALETTE[theme].shadow,
+    font: '12px/1.4 system-ui, sans-serif', color: PALETTE[theme].text,
+  })
+  const mkSelBtn = (text, primary) => {
+    const b = $('button', {
+      border: 'none', borderRadius: '5px', padding: '3px 8px', cursor: 'pointer',
+      font: (primary ? '600 ' : '') + '11px system-ui, sans-serif',
+      background: primary ? PALETTE[theme].btnBg : PALETTE[theme].cancelBg,
+      color: primary ? PALETTE[theme].btnColor : PALETTE[theme].cancelColor,
+    })
+    b.textContent = text
+    return b
+  }
+  const selBtnSend = mkSelBtn('发送给 Agent', true)
+  const selBtnQuote = mkSelBtn('引用到输入框', false)
+  const selBtnAnnotate = mkSelBtn('添加注释', false)
+  selBar.append(selBtnSend, selBtnQuote, selBtnAnnotate)
+  document.documentElement.appendChild(selBar)
+  selBarThemeHook = (p) => {
+    selBar.style.background = p.bg
+    selBar.style.borderColor = p.border
+    selBar.style.boxShadow = p.shadow
+    selBar.style.color = p.text
+    selBtnSend.style.background = p.btnBg
+    selBtnSend.style.color = p.btnColor
+    selBtnQuote.style.background = p.cancelBg
+    selBtnQuote.style.color = p.cancelColor
+    selBtnAnnotate.style.background = p.cancelBg
+    selBtnAnnotate.style.color = p.cancelColor
+  }
+  let selBarText = ''
+  let selBarEl = null
+  let selBarRect = null
+  const hideSelBar = () => { selBar.style.display = 'none' }
+  const selectionValid = (e) => {
+    if (active || !settings.selectionBar) return false
+    if (e && e.target && isUI(e.target)) return false
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false
+    const text = sel.toString().trim()
+    if (!text || text.length > 1000) return false
+    const ae = document.activeElement
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return false
+    return true
+  }
+  const showSelBar = () => {
+    const sel = window.getSelection()
+    const text = sel.toString().trim()
+    let el = sel.anchorNode && sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode && sel.anchorNode.parentElement
+    while (el && !(el.getBoundingClientRect && el.getBoundingClientRect().width)) el = el.parentElement
+    const rect = sel.getRangeAt(0).getBoundingClientRect()
+    selBarText = text; selBarEl = el; selBarRect = rect
+    selBar.style.display = 'flex'
+    const bw = selBar.offsetWidth || 250
+    const bh = selBar.offsetHeight || 30
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - bw - 8)
+    const top = rect.top - bh - 8 >= 8 ? rect.top - bh - 8 : Math.min(window.innerHeight - bh - 8, rect.bottom + 8)
+    selBar.style.left = left + 'px'
+    selBar.style.top = top + 'px'
+  }
+  const onSelMouseUp = (e) => {
+    if (isUI(e.target)) return
+    if (active) { hideSelBar(); return }
+    setTimeout(() => { if (selectionValid(e)) showSelBar(); else hideSelBar() }, 0)
+  }
+  const onSelMouseDown = (e) => { if (!isUI(e.target)) hideSelBar() }
+  const onSelScroll = () => { if (!active) hideSelBar() }
+  const onSelChange = () => {
+    try {
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed) hideSelBar()
+    } catch {}
+  }
+  document.addEventListener('mouseup', onSelMouseUp, true)
+  document.addEventListener('mousedown', onSelMouseDown, true)
+  document.addEventListener('scroll', onSelScroll, true)
+  document.addEventListener('selectionchange', onSelChange)
+  window.addEventListener('resize', onSelScroll)
+  const emitSelAction = (type) => {
+    if (!selBarText) return
+    if (type === 'annotate') {
+      const text = selBarText, el = selBarEl, rect = selBarRect
+      hideSelBar()
+      if (!active) activate()
+      setMode('text')
+      openPanelForText(text, el, rect)
+      return
+    }
+    selectionAction = { type, text: selBarText, url: location.href }
+    hideSelBar()
+    try { window.getSelection().removeAllRanges() } catch {}
+  }
+  for (const b of [selBtnSend, selBtnQuote, selBtnAnnotate]) {
+    b.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation() })
+  }
+  selBtnSend.addEventListener('click', (e) => { e.stopPropagation(); emitSelAction('send') })
+  selBtnQuote.addEventListener('click', (e) => { e.stopPropagation(); emitSelAction('quote') })
+  selBtnAnnotate.addEventListener('click', (e) => { e.stopPropagation(); emitSelAction('annotate') })
+
   // ── 宿主控制接口 ──
   window.__agentAnnotate = {
     toggle: () => { active ? deactivate() : activate() },
@@ -1065,6 +1181,7 @@
     count: () => annotations.length,
     list: () => annotations.slice(),
     snapshot: () => ({ active, annotations: annotations.slice() }),
+    takeSelectionAction: () => { const a = selectionAction; selectionAction = null; return a },
   }
   sync()
 })()

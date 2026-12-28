@@ -462,6 +462,9 @@ async function sendCmd<T = unknown>(action: string, args: Record<string, unknown
 
 /** ????????pi ??/????????? registerPiAgentIpc ??? */
 export function setPiWorkerWindow(win: BrowserWindow | null): void { currentWindow = win }
+/** 启动即注册浏览器面板导航桥：此前只在首次工具调用 getToolExecutors() 时才注册，
+ *  导致聊天里的链接 / bob_live 等走 showBrowserPreview 时拿不到渲染端导航而失败（退回系统浏览器） */
+export function registerBrowserNavigateBridge(): void { setBrowserNavigateHandler(navigateViaRenderer) }
 
 /** ?????????? utility ?????? Promise ????? */
 export function disposePiWorker(): void {

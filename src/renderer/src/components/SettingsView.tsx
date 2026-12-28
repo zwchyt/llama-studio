@@ -68,6 +68,8 @@ export default function SettingsView() {
   const previewBlobRef = useRef<string | null>(null)
   const [notifPref, setNotifPref] = useState<'banner' | 'manual'>(getNotifPref())
   const [metricsPolling, setMetricsPolling] = useState(true)
+  const linkOpenMode = useStore(s => s.linkOpenMode)
+  const setLinkOpenMode = useStore(s => s.setLinkOpenMode)
   // ── 界面背景 ──
   // 图库＝背景目录里的图片文件；背景状态存在全局 store（根节点铺图要用，不只是本页）。
   const { backgroundImage, backgroundStrength, setBackgroundImage, setBackgroundStrength } = useStore(
@@ -254,6 +256,20 @@ export default function SettingsView() {
               type="checkbox"
               checked={soundEnabled}
               onChange={() => setSoundEnabled(!soundEnabled)}
+            />
+            <span className="toggle-track"></span>
+            <span className="toggle-thumb"></span>
+          </label>
+        </div>
+        <div className="st-block">
+          <p className="st-desc">
+            聊天中的链接用应用内置浏览器打开（关闭则用系统默认浏览器）。开启后点链接会在右侧浏览器面板打开，可用内置浏览器返回/刷新。
+          </p>
+          <label className="toggle st-toggle">
+            <input
+              type="checkbox"
+              checked={linkOpenMode === 'inapp'}
+              onChange={() => setLinkOpenMode(linkOpenMode === 'inapp' ? 'system' : 'inapp')}
             />
             <span className="toggle-track"></span>
             <span className="toggle-thumb"></span>

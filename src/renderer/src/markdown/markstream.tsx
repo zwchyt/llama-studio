@@ -50,6 +50,7 @@
  */
 import React, { useEffect, useState } from 'react'
 import MarkdownRender, { setCustomComponents } from 'markstream-react'
+import { useStore } from '../store/useStore'
 import 'markstream-react/index.css'
 // KaTeX 样式：ChatView / AgentCodeView 各自也引了一次，这里再引一次是为了让本层自洽
 // （数学公式的排版完全依赖这张表，缺了就会渲染成一堆错位的 span）。打包器会去重。
@@ -171,7 +172,15 @@ function MsLink({ node, ctx, renderNode, indexKey }: MsNodeProps<MsLinkNode>) {
       rel="noopener noreferrer"
       onClick={(e) => {
         e.preventDefault()
-        if (SAFE_URL_RE.test(href)) window.api.openExternal(href)
+        if (!SAFE_URL_RE.test(href)) return
+        // 按设置选择打开方式：内置浏览器面板（应用内）或系统默认浏览器
+        if (useStore.getState().linkOpenMode === 'inapp' && /^https?:/i.test(href)) {
+          window.api.piAgent.browserShow({ type: 'url', url: href, title: href })
+            .then((r) => { if (!r?.ok) window.api.openExternal(href) })
+            .catch(() => { window.api.openExternal(href) })
+        } else {
+          window.api.openExternal(href)
+        }
       }}
     >
       {linkLabel(node, ctx, renderNode, indexKey)}

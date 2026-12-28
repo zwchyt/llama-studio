@@ -84,6 +84,23 @@ export function createIpcExecutors(): MainToolExecutors {
       if (!ipcInternal.handleReadImage) return { ok: false, error: '图片读取未就绪' }
       return ipcInternal.handleReadImage(filePath)
     },
+    // Bob 3D 工具：主进程执行（bob_spec / bob_eval / bob_render）
+    bobSpec: (topic) => {
+      requireInternal('handleBobSpec')
+      return ipcInternal.handleBobSpec!(topic)
+    },
+    bobEval: (workspaceDir, input) => {
+      requireInternal('handleBobEval')
+      return ipcInternal.handleBobEval!(workspaceDir, input)
+    },
+    bobRender: (workspaceDir, input) => {
+      requireInternal('handleBobRender')
+      return ipcInternal.handleBobRender!(workspaceDir, input)
+    },
+    bobLive: (workspaceDir, input) => {
+      requireInternal('handleBobLive')
+      return ipcInternal.handleBobLive!(workspaceDir, input)
+    },
     // 默认实现：无窗口通道时由 piAgentIpc 覆写为跨进程弹窗
     askUser: async (questions) =>
       JSON.stringify({

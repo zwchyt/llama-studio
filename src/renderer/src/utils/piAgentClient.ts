@@ -38,8 +38,10 @@ export interface PiAgentCallbacks {
   onTurnEnd?: (info: { turnIndex: number; promptTokens: number; completionTokens: number; durationMs: number }) => void
   /** 一轮 agent 运行结束（agent_end / agent_settled） */
   onEnd?: () => void
+  /** 模型/服务端错误消息（空串表示清除之前的错误） */
+  onError?: (message: string) => void
   /** 引擎响应内的实测/估算指标（decode tok/s 等），用于刷新消息头部徽标 */
-  onProviderMetrics?: (m: { decodeTokS?: number; prefillTokS?: number; nDecoded?: number; nPromptTokens?: number }) => void
+  onProviderMetrics?: (m: { decodeTokS?: number; prefillTokS?: number; nDecoded?: number; nPromptTokens?: number; nPromptTokensCache?: number }) => void
   /** 队列变化（steer/followUp）：可用于在 UI 显示待执行指令计数 */
   onQueueUpdate?: (steering: string[], followUp: string[]) => void
   /** pi 原生压缩开始（手动 / 自动都发）：置位「压缩中」提示。reason: manual / threshold / overflow */
@@ -123,7 +125,8 @@ class ClientSink implements WorkspaceEventSink {
           ...(e.decodeTokS !== undefined ? { decodeTokS: e.decodeTokS } : {}),
           ...(e.prefillTokS !== undefined ? { prefillTokS: e.prefillTokS } : {}),
           ...(e.nDecoded !== undefined ? { nDecoded: e.nDecoded } : {}),
-          ...(e.nPromptTokens !== undefined ? { nPromptTokens: e.nPromptTokens } : {})
+          ...(e.nPromptTokens !== undefined ? { nPromptTokens: e.nPromptTokens } : {}),
+          ...(e.nPromptTokensCache !== undefined ? { nPromptTokensCache: e.nPromptTokensCache } : {})
         })
         return
       case 'compaction_start':
@@ -141,6 +144,7 @@ class ClientSink implements WorkspaceEventSink {
         })
         return
       case 'error':
+        this.cb.onError?.(typeof e.message === 'string' ? e.message : '')
         return
     }
   }

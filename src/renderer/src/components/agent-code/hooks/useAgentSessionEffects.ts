@@ -49,6 +49,9 @@ export function useAgentSessionEffects({
     setReqCount, setCumTokens, setPlanTitle, setTaskModalOpen,
   } = ui
   const { resetFollow } = scroll
+  // 切会话时读最新项目列表（不把 activeProject 放进重置 effect 依赖，避免运行中改统计触发重置）
+  const activeProjectRef = useRef(activeProject)
+  activeProjectRef.current = activeProject
 
   // ── 私有 ref ──
   const seededRef = useRef(false)
@@ -124,8 +127,10 @@ export function useAgentSessionEffects({
   refreshTasksRef.current = refreshTasks
 
   useEffect(() => {
-    setReqCount(0)
-    setCumTokens(0)
+    // 从会话记录恢复累计统计（F6 面板请求数/累计 tokens）
+    const st = activeProjectRef.current?.sessions.find(s => s.id === activeSessionId)?.stats
+    setReqCount(st?.requests ?? 0)
+    setCumTokens(st?.tokens ?? 0)
     setPlanTitle('')
     // 切换会话时清空计划项，避免上一个会话的待办残留显示在新会话；卡片一并收起
     setTaskModalOpen(false)
