@@ -1,9 +1,13 @@
-import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react'
+import React, { useState, useMemo, useRef, useCallback, useEffect, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useStore } from '../store/useStore'
 import { shallow } from 'zustand/shallow'
 import { LockIcon, SearchIcon, CopyIcon, CheckIcon } from '@animateicons/react/lucide'
-import type { CommandParam, Template, TemplateArgs, CommandsSchema } from '../../../shared/types'
+import { Plus, Minus } from 'lucide-react'
+import EngineParamsPicker, { type PickerFilter } from './EngineParamsPicker'
+import { visibleArgsForEngine, defaultVisibleArgsForEngine } from '../utils/visibleParams'
+import { getCachedSchema, loadSchema, preloadSchemas, subscribeSchemaCache } from '../utils/commandSchemaCache'
+import type { CommandParam, Template, TemplateArgs, EngineKind } from '../../../shared/types'
 import { iconComponents } from '../utils/iconMap'
 import { ENGINE_LABELS, paramSetOf, ALL_ENGINES } from '../utils/engine'
 import { switchParamSetArgs, syncArgsByParamSet } from '../utils/defaultTemplate'
@@ -26,7 +30,7 @@ interface Props {
 }
 
 export default function ParamsModal({ templateId, args, onClose, cardName }: Props) {
-  const { commandsSchema, cards, imageModels, chatTemplates, paramTooltipEnabled, backends, setActiveBackend, models } = useStore(s => ({ commandsSchema: s.commandsSchema, cards: s.cards, imageModels: s.imageModels, chatTemplates: s.chatTemplates, paramTooltipEnabled: s.paramTooltipEnabled, backends: s.backends, setActiveBackend: s.setActiveBackend, models: s.models }), shallow)
+  const { engineVisibleParams, setEngineVisibleParams, toggleEngineVisibleParam, cards, imageModels, chatTemplates, paramTooltipEnabled, backends, activeBackendByKind, setActiveBackend, models } = useStore(s => ({ engineVisibleParams: s.engineVisibleParams, setEngineVisibleParams: s.setEngineVisibleParams, toggleEngineVisibleParam: s.toggleEngineVisibleParam, cards: s.cards, imageModels: s.imageModels, chatTemplates: s.chatTemplates, paramTooltipEnabled: s.paramTooltipEnabled, backends: s.backends, activeBackendByKind: s.activeBackendByKind, setActiveBackend: s.setActiveBackend, models: s.models }), shallow)
   // stable-diffusion.cpp 图像生成组件下拉数据源（来自设置里的 sd 模型文件夹）
   const sdVaeModels = models.filter(m => m.sdRole === 'vae')
   const sdLlmModels = models.filter(m => m.sdRole === 'llm')
@@ -38,6 +42,7 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
   const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null)
   const [copiedParam, setCopiedParam] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
+  const [pickerFilter, setPickerFilter] = useState<PickerFilter | null>(null)
   const copyArgsIconRef = useRef<{ startAnimation: () => void; stopAnimation: () => void }>(null)
   const copyAllIconRef = useRef<{ startAnimation: () => void; stopAnimation: () => void }>(null)
   const tabIconRefs = useRef<Record<string, { startAnimation: () => void; stopAnimation: () => void }>>({})
@@ -52,8 +57,7 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
     const b = backends.find(x => x.name === card?.template.backendVersion)
     return paramSetOf(card?.template.paramSet ?? b?.kind)
   })
-  // 按卡片自身的参数集拉取 schema（不依赖全局 activeBackend 的 schema）
-  const [localSchema, setLocalSchema] = useState<CommandsSchema | null>(null)
+
   // 预览跟随参数集选择（切换参数集时 exe 标志和参数形态同步切换）
   const isTensorSharp = paramSet === 'tensorsharp'
   const isSdcpp = paramSet === 'sdcpp'
@@ -83,16 +87,23 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
   // 组件卸载或关闭时确保落盘
   useEffect(() => () => { flushSave() }, [flushSave])
 
-  // 按卡片参数集拉取专属 schema；切换参数集时重新拉取
+  // 读取共享缓存（同步命中，切换引擎无需等待 IPC）；缺失时按需加载
   const backendName = card?.template.backendVersion ?? ''
+  const activeSchema = useSyncExternalStore(
+    subscribeSchemaCache,
+    () => getCachedSchema(backendName, paramSet),
+    () => null
+  )
+  useEffect(() => { void loadSchema(backendName, paramSet) }, [backendName, paramSet])
+  // 弹窗打开时并行预热全部引擎的 schema，保证后续切换引擎零等待
   useEffect(() => {
-    let cancelled = false
-    window.api.getCommands(backendName, paramSet).then((cmds) => {
-      if (!cancelled && cmds) setLocalSchema(cmds)
-    }).catch(() => {})
-    return () => { cancelled = true }
-  }, [backendName, paramSet])
-  const activeSchema = localSchema ?? commandsSchema
+    const entries: Array<[string, Exclude<EngineKind, 'other'>]> = [[backendName, paramSet]]
+    for (const e of ALL_ENGINES) {
+      entries.push([backends.find(b => b.kind === e)?.name ?? '', e])
+    }
+    preloadSchemas(entries)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // 当前参数集允许的参数名集合（用于预览过滤：只显示属于当前参数集的参数）
   const allowedArgs = useMemo(() => {
     if (!activeSchema) return new Set<string>()
@@ -105,6 +116,12 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
     }
     return s
   }, [activeSchema])
+  // 当前引擎在参数设置里允许显示的参数（null = 全部显示）
+  const visibleSet = useMemo(() => {
+    const list = visibleArgsForEngine(engineVisibleParams, paramSet)
+    return list === null ? null : new Set(list)
+  }, [engineVisibleParams, paramSet])
+  const isVisible = (arg: string) => visibleSet === null || visibleSet.has(arg)
 
   // 切换参数集：更新显示 + 切换活跃后端 + 切换后端版本 + 保存到模板。
   // 目标引擎后端未安装时也持久化参数集选择（否则关闭弹窗后切换丢失，与编辑模板界面不同步）
@@ -112,7 +129,8 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
     if (next === paramSet) return
     setParamSet(next)
     // 同步切换活跃后端到对应引擎 + 更新模板后端版本
-    const targetBackend = backends.find(b => b.kind === next)
+    // 优先使用该引擎记住的当前版本，未记住时再取第一个匹配版本
+    const targetBackend = activeBackendByKind[next] ?? backends.find(b => b.kind === next)
     const nextPort = next === 'tensorsharp' ? 5000 : next === 'sdcpp' ? 1234 : next === 'audiocpp' ? 8088 : 8080
     const { cards } = useStore.getState()
     const card = cards.find(c => c.template.id === templateId)
@@ -131,7 +149,7 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
     }
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
     saveTimerRef.current = setTimeout(flushSave, 400)
-  }, [paramSet, backends, setActiveBackend, templateId, updateCard, flushSave])
+  }, [paramSet, backends, activeBackendByKind, setActiveBackend, templateId, updateCard, flushSave])
 
   useEffect(() => {
     window.api.listChatTemplates().then(setChatTemplates).catch(() => {})
@@ -155,11 +173,13 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleClose()
+      if (e.key !== 'Escape') return
+      if (pickerFilter) { setPickerFilter(null); return }
+      handleClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [handleClose])
+  }, [handleClose, pickerFilter])
 
   const handleUpdate = useCallback((argName: string, value: any) => {
     const { cards } = useStore.getState()
@@ -189,20 +209,20 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
     activeSchema.categories.forEach(cat => allCmds.push(...cat.commands))
     const featuredList = isSdcpp ? FEATURED_ARGS_SDCPP : (isLlamaFamily ? FEATURED_ARGS : [])
     const featured = allCmds
-      .filter(c => featuredList.includes(c.arg))
+      .filter(c => featuredList.includes(c.arg) && isVisible(c.arg))
       .sort((a, b) => featuredList.indexOf(a.arg) - featuredList.indexOf(b.arg))
     const tabList: { name: string; icon: React.ElementType | null; commands: CommandParam[] }[] = []
     if (featured.length > 0) {
       tabList.push({ name: '主要设置', icon: iconComponents['Star'] ?? null, commands: featured })
     }
     for (const cat of activeSchema.categories) {
-      const filtered = cat.commands.filter(cmd => cmd.arg !== '--model' && cmd.arg !== '--diffusion-model' && cmd.arg !== '--port' && cmd.arg !== '--listen-port' && cmd.arg !== '--urls')
+      const filtered = cat.commands.filter(cmd => isVisible(cmd.arg) && cmd.arg !== '--model' && cmd.arg !== '--diffusion-model' && cmd.arg !== '--port' && cmd.arg !== '--listen-port' && cmd.arg !== '--urls')
       if (filtered.length > 0) {
         tabList.push({ name: cat.name, icon: iconComponents[cat.icon] ?? null, commands: filtered })
       }
     }
     return tabList
-  }, [activeSchema, isSdcpp, isLlamaFamily])
+  }, [activeSchema, isSdcpp, isLlamaFamily, visibleSet])
 
   // 无“主要设置”tab（如 audio.cpp / TensorSharp）时，默认选中第一个分类
   useEffect(() => {
@@ -218,6 +238,7 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
       const results: CommandParam[] = []
       for (const cat of activeSchema.categories) {
         for (const cmd of cat.commands) {
+          if (!isVisible(cmd.arg)) continue
           if (cmd.arg === '--model' || cmd.arg === '--diffusion-model' || cmd.arg === '--port' || cmd.arg === '--urls') continue
           if (
             cmd.label.toLowerCase().includes(q) ||
@@ -233,7 +254,7 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
     const activeTabData = tabs.find(t => t.name === activeTab)
     if (!activeTabData && tabs.length > 0) return tabs[0].commands
     return activeTabData?.commands ?? []
-  }, [activeSchema, searchQuery, activeTab, tabs])
+  }, [activeSchema, searchQuery, activeTab, tabs, visibleSet])
 
   const cmdPreviewItems = useMemo(() => {
     const items: { id: string; label: string; value?: string; fullText: string }[] = []
@@ -421,7 +442,7 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
             </div>
           </div>
           <div className="modal-body">
-            <div className="text-muted text-sm">参数 schema 未加载，请确保已安装后端。</div>
+            <div className="text-muted text-sm">正在加载该引擎的启动参数…</div>
           </div>
         </div>
       </div>
@@ -458,7 +479,6 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
           )}
 
           <div className="param-set-row" style={{ margin: '0 20px 16px', display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span className="text-muted text-sm" style={{ flexShrink: 0 }}>参数集</span>
             <div className="launch-mode-row" style={{ flex: 1, marginBottom: 0 }}>
               {ALL_ENGINES.map(e => {
                 const installed = backends.some(b => b.kind === e)
@@ -478,15 +498,37 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
             </div>
           </div>
 
-          <div className="params-search-box" style={{ margin: '0 20px 16px' }}>
-            <SearchIcon size={16} className="nav-animate-icon" style={{ color: 'var(--text-muted)' }} />
-            <input
-              type="text"
-              className="form-input"
-              placeholder="搜索参数..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
+          <div style={{ margin: '0 20px 16px', display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div className="params-search-box" style={{ margin: 0, flex: 1, minWidth: 0 }}>
+              <SearchIcon size={16} className="nav-animate-icon" style={{ color: 'var(--text-muted)' }} />
+              <input
+                type="text"
+                className="form-input"
+                placeholder="搜索参数..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <div className="param-manage-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={disabled}
+                onClick={() => setPickerFilter('not-added')}
+                title="从该引擎的全部启动参数中选择要显示的项"
+              >
+                <Plus size={12} /> 添加参数
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={disabled}
+                onClick={() => setPickerFilter('added')}
+                title="取消已显示的参数（不会删除已填写的值）"
+              >
+                <Minus size={12} /> 取消参数
+              </button>
+            </div>
           </div>
 
           {!searchQuery && tabs.length > 0 && (
@@ -520,7 +562,9 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
             style={disabled ? { opacity: 0.55, pointerEvents: 'none', userSelect: 'none' } : {}}
           >
             {currentCommands.length === 0 ? (
-              <div className="text-center py-6 text-sm text-muted">无匹配参数。</div>
+              <div className="text-center py-6 text-sm text-muted">
+                {visibleSet && visibleSet.size === 0 ? '当前引擎尚未显示任何参数，点击上方「添加参数」选择。' : '无匹配参数。'}
+              </div>
             ) : (
               <div className="cmd-grid" key={activeTab}>
                 {currentCommands.map(renderCommand)}
@@ -573,6 +617,17 @@ export default function ParamsModal({ templateId, args, onClose, cardName }: Pro
           })(), document.body)}
         </div>
       </div>
+      {pickerFilter && (
+        <EngineParamsPicker
+          engine={paramSet}
+          schema={activeSchema}
+          visibleArgs={visibleArgsForEngine(engineVisibleParams, paramSet)}
+          initialFilter={pickerFilter}
+          onToggle={arg => toggleEngineVisibleParam(paramSet, arg)}
+          onReset={() => setEngineVisibleParams(paramSet, defaultVisibleArgsForEngine(paramSet))}
+          onClose={() => setPickerFilter(null)}
+        />
+      )}
     </div>
   )
 }

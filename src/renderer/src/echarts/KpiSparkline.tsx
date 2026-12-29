@@ -82,12 +82,45 @@ function adaptRange(prev: AxisRange | null, dataMin: number, dataMax: number): A
   return { lo, hi }
 }
 
-/** ECharts 用 canvas，不认 CSS 变量；把 var(--x) 解析成实际色值 */
+let colorProbe: HTMLCanvasElement | null = null
+/** 展开 var(--x) 的多层嵌套（主题变量可能本身是 color-mix(in srgb, var(--silk-3) …)） */
+function expandCssVars(value: string): string {
+  let out = value
+  for (let i = 0; i < 6 && /var\(/.test(out); i++) {
+    out = out.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/g, (_, name: string, fallback?: string) => {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+      return v || fallback?.trim() || '#888'
+    })
+  }
+  return out.replace(/var\([^)]*\)/g, '#888')
+}
+/** ECharts 用 canvas，不认 CSS 变量 / color-mix / oklch；借 2D canvas 解析成 #rrggbb */
 function resolveColor(color: string): string {
-  const m = color.match(/^var\((--[\w-]+)\)$/)
-  if (!m) return color
-  const v = getComputedStyle(document.documentElement).getPropertyValue(m[1]!).trim()
-  return v || '#888'
+  if (typeof color !== 'string' || !color.trim()) return '#888'
+  const css = expandCssVars(color.trim())
+  if (!colorProbe) colorProbe = document.createElement('canvas')
+  colorProbe.width = 1
+  colorProbe.height = 1
+  const ctx = colorProbe.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return '#888'
+  const SENTINEL = '#123456'
+  ctx.fillStyle = SENTINEL
+  ctx.fillStyle = css
+  // 无效色值会被 canvas 忽略，仍停在哨兵色上
+  if (ctx.fillStyle === SENTINEL) return '#888'
+  ctx.clearRect(0, 0, 1, 1)
+  ctx.fillStyle = css
+  ctx.fillRect(0, 0, 1, 1)
+  try {
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+    return `#${[r, g, b].map(v => v.toString(16).padStart(2, '0')).join('')}`
+  } catch {
+    return '#888'
+  }
+}
+/** modifyAlpha 对不可解析颜色会返回 undefined，直接塞进 addColorStop 会抛 SyntaxError */
+function withAlpha(color: string, alpha: number): string {
+  return echarts.color.modifyAlpha(color, alpha) ?? color
 }
 
 /**
@@ -310,8 +343,8 @@ export default function KpiSparkline({ values, color, height = 34 }: Props) {
           lineStyle: { width: 1.8, color: lineColor, cap: 'round' },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: echarts.color.modifyAlpha(lineColor, 0.3) },
-              { offset: 1, color: echarts.color.modifyAlpha(lineColor, 0) },
+              { offset: 0, color: withAlpha(lineColor, 0.3) },
+              { offset: 1, color: withAlpha(lineColor, 0) },
             ]),
           },
           z: 2,
@@ -334,7 +367,7 @@ export default function KpiSparkline({ values, color, height = 34 }: Props) {
           itemStyle: {
             color: lineColor,
             shadowBlur: 6,
-            shadowColor: echarts.color.modifyAlpha(lineColor, 0.55),
+            shadowColor: withAlpha(lineColor, 0.55),
           },
           z: 3,
         },

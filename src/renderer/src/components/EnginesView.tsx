@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useStore } from '../store/useStore'
 import { shallow } from 'zustand/shallow'
-import { HardDrive, Download, Trash, RefreshCw, Loader2, ChevronDown, Terminal, AlertTriangle, Cpu } from 'lucide-react'
+import { Download, Trash, RefreshCw, Loader2, ChevronDown, Terminal, AlertTriangle, Cpu } from 'lucide-react'
 import { notify } from '../store/notificationStore'
 import { safeCall } from '../utils/safeCall'
-import { ENGINE_LABELS, ENGINE_REPOS, paramSetOf } from '../utils/engine'
+import { ALL_BACKEND_KINDS, ENGINE_LABELS, ENGINE_REPOS, engineKindOf, paramSetOf } from '../utils/engine'
 import type { SdCudartStatus } from '../../../shared/types'
 import CommandsEditor from './CommandsEditor'
 import EngineDownloadSection from './EngineDownloadSection'
@@ -21,11 +21,11 @@ import '../styles/engines.css'
  */
 export default function EnginesView() {
   const {
-    backends, backendsStatus, activeBackend, setActiveBackend, setCommandsSchema, setBackends,
+    backends, backendsStatus, activeBackendByKind, setActiveBackend, setCommandsSchema, setBackends,
     releaseInfo, checkingUpdate, downloadProgress, setDownloadProgress, setCheckingUpdate, setReleaseInfo,
     engineReleases, setEngineRelease
   } = useStore(
-    s => ({ backends: s.backends, backendsStatus: s.backendsStatus, activeBackend: s.activeBackend, setActiveBackend: s.setActiveBackend, setCommandsSchema: s.setCommandsSchema, setBackends: s.setBackends, releaseInfo: s.releaseInfo, checkingUpdate: s.checkingUpdate, downloadProgress: s.downloadProgress, setDownloadProgress: s.setDownloadProgress, setCheckingUpdate: s.setCheckingUpdate, setReleaseInfo: s.setReleaseInfo, engineReleases: s.engineReleases, setEngineRelease: s.setEngineRelease }),
+    s => ({ backends: s.backends, backendsStatus: s.backendsStatus, activeBackendByKind: s.activeBackendByKind, setActiveBackend: s.setActiveBackend, setCommandsSchema: s.setCommandsSchema, setBackends: s.setBackends, releaseInfo: s.releaseInfo, checkingUpdate: s.checkingUpdate, downloadProgress: s.downloadProgress, setDownloadProgress: s.setDownloadProgress, setCheckingUpdate: s.setCheckingUpdate, setReleaseInfo: s.setReleaseInfo, engineReleases: s.engineReleases, setEngineRelease: s.setEngineRelease }),
     shallow
   )
 
@@ -158,7 +158,6 @@ export default function EnginesView() {
       const backendsData = await safeCall(() => window.api.listBackends(), '刷新后端列表失败')
       if (backendsData) {
         setBackends(backendsData)
-        if (backendsData.length > 0) setActiveBackend(backendsData[0])
       }
     } else if (res && !res.success && !res.cancelled) {
       notify(`下载失败：${res.error}`, 'error')
@@ -229,8 +228,14 @@ export default function EnginesView() {
     }
   }
 
+  // 状态栏展示每个引擎各自记住的当前版本
+  const currentByEngine = ALL_BACKEND_KINDS
+    .filter(kind => activeBackendByKind[kind])
+    .map(kind => `${kind === 'other' ? '其他' : ENGINE_LABELS[kind]} ${activeBackendByKind[kind]!.name}`)
+    .join(' · ')
+
   return (
-    <div className="engines-view">
+    <div className="engines-view ev2-root">
       <div className="page-header">
         <div>
           <h1 className="page-title">后端与引擎</h1>
@@ -238,36 +243,48 @@ export default function EnginesView() {
         </div>
       </div>
 
-      <div className="settings-section">
-        <div className="settings-section-title"><HardDrive /> 已安装的后端</div>
+      <div className="ev2-statusbar">
+        <span className="ev2-stat">已安装 <b>{backends.length}</b></span>
+        <span className="ev2-stat" title={currentByEngine || undefined}>当前后端 <b className="mono">{currentByEngine || '未选择'}</b></span>
+        <span className="ev2-stat">{dlActive ? `下载中 · ${dlActive.engine || '引擎'}` : '空闲 · 无进行中的下载'}</span>
+      </div>
+
+      <div className="ev2-section">
+        <div className="ev2-section-head"><span className="ev2-section-idx">01</span><span>已安装的后端</span><span className="ev2-section-count">{backends.length}</span></div>
         {backends.length === 0 ? (
           <div className="text-center py-6 text-sm" style={{ color: 'var(--text-muted)' }}>
             {backendsStatus === 'loading' ? '正在扫描后端…' : '未安装后端。请在下方下载。'}
           </div>
         ) : (
           <div className="flex flex-col gap-2">
-            {backends.map((b) => (
+            {backends.map((b) => {
+              const kind = engineKindOf(b.kind)
+              const isCurrent = activeBackendByKind[kind]?.name === b.name
+              const sameKindCount = backends.filter(x => engineKindOf(x.kind) === kind).length
+              return (
               <div key={b.name}>
-                <div className={`settings-row backend-row ev-eng--${b.kind ?? 'other'}`}>
-                  <div>
-                    <div className="settings-row-label flex items-center gap-2">
+                <div className={`ev2-row ${isCurrent ? 'is-active' : ''}`}>
+                  <div className="ev2-row-main">
+                    <div className="ev2-row-name flex items-center gap-2">
                       {b.name}
                       {b.kind && b.kind !== 'other' && (
-                        <span className={`version-badge ev-badge--engine ev-eng--${b.kind}`}>{ENGINE_LABELS[b.kind] ?? b.kind}</span>
+                        <span className="ev2-tag">{ENGINE_LABELS[b.kind] ?? b.kind}</span>
                       )}
-                      {activeBackend?.name === b.name && <span className="version-badge active-version">当前使用</span>}
-                      {!b.hasCommands && <span className="version-badge">回退架构</span>}
+                      {isCurrent && <span className="ev2-tag is-solid">当前使用</span>}
+                      {!b.hasCommands && <span className="ev2-tag">回退架构</span>}
                     </div>
                     <div className="settings-row-sub mono">{b.exe || '未找到可执行文件'}</div>
                   </div>
-                  <div className="flex gap-2">
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => handleSwitchBackend(b.name)}
-                      disabled={activeBackend?.name === b.name}
-                    >
-                      设为当前
-                    </button>
+                  <div className="ev2-row-actions flex gap-2">
+                    {sameKindCount > 1 && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleSwitchBackend(b.name)}
+                        disabled={isCurrent}
+                      >
+                        设为当前
+                      </button>
+                    )}
                     <button
                       className={`btn btn-ghost btn-sm flex items-center gap-1 ${expandedEditor === b.name ? 'btn-primary' : ''}`}
                       onClick={() => setExpandedEditor(expandedEditor === b.name ? null : b.name)}
@@ -304,19 +321,24 @@ export default function EnginesView() {
                   </div>
                 </div>
                 {expandedEditor === b.name && (
-                  <div className="ce-panel">
+                  <div className="ce-panel ev2-editor">
                     <CommandsEditor backendName={b.name} />
                   </div>
                 )}
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
 
-      <div className="ev-grid">
-      <div className="settings-section ev-card--engine ev-eng--llamacpp">
-        <div className="settings-section-title"><Download /> 可用更新</div>
+      <div className="ev2-section">
+        <div className="ev2-section-head"><span className="ev2-section-idx">02</span><span>引擎发行版与下载</span><span className="ev2-section-count">9</span></div>
+      </div>
+      <div className="ev2-ledger">
+      <div className="ev2-entry" data-engine="llamacpp">
+        <div className="ev2-entry-title"><Download /> llama.cpp 引擎 · 可用更新</div>
+        <div className="ev2-entry-main">
         <p className="ev-desc" style={{ marginBottom: 12 }}>
           llama.cpp 基础引擎：GGUF 推理后端，支持 CPU / CUDA。
         </p>
@@ -376,10 +398,12 @@ export default function EnginesView() {
             <RefreshCw size={14} className={checkingUpdate ? 'spin' : ''} /> 立即检查
           </button>
         </div>
+        </div>
       </div>
 
-      <div className="settings-section ev-card--engine ev-eng--tensorsharp">
-        <div className="settings-section-title"><Cpu /> TensorSharp 引擎</div>
+      <div className="ev2-entry" data-engine="tensorsharp">
+        <div className="ev2-entry-title"><Cpu /> TensorSharp 引擎</div>
+        <div className="ev2-entry-main">
         <div className="ev-body">
           <p className="ev-desc">
             OpenAI / Ollama 兼容推理服务器，多模态 / PDF / 视频；端口固定 5000，勿与其它服务同时占用。
@@ -431,6 +455,7 @@ export default function EnginesView() {
               <RefreshCw size={14} className={tsChecking ? 'spin' : ''} /> {tsReleaseInfo ? '重新检查' : '检查 TensorSharp 发布'}
             </button>
           </div>
+        </div>
         </div>
       </div>
 

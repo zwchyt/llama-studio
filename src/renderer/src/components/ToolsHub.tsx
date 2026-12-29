@@ -7,6 +7,7 @@ import type { ElementType } from 'react'
 import { ArrowLeftIcon, HardDriveIcon, FolderOpenIcon, SettingsIcon } from '@animateicons/react/lucide'
 import { useStore } from '../store/useStore'
 import { playEvent } from '../utils/sound'
+import { engineKindOf } from '../utils/engine'
 import { shallow } from 'zustand/shallow'
 import {
   GROUPED_VIEWS,
@@ -21,13 +22,13 @@ import { useBubbleTip } from './useBubbleTip'
 import '../styles/toolshub.css'
 
 export default function ToolsHub({ backView }: { backView?: ViewKey } = {}) {
-  const { view, setView, backends, backendsStatus, activeBackend, setActiveBackend, paths } = useStore(
+  const { view, setView, backends, backendsStatus, activeBackendByKind, setActiveBackend, paths } = useStore(
     (s) => ({
       view: s.view,
       setView: s.setView,
       backends: s.backends,
       backendsStatus: s.backendsStatus,
-      activeBackend: s.activeBackend,
+      activeBackendByKind: s.activeBackendByKind,
       setActiveBackend: s.setActiveBackend,
       paths: s.paths
     }),
@@ -109,6 +110,22 @@ export default function ToolsHub({ backView }: { backView?: ViewKey } = {}) {
           <span className="toolhub-rail-count">{GROUPED_VIEWS.size}</span>
         </div>
 
+        {/* 返回主界面：固定在左栏顶部，进入设置后无需滚动到底部即可返回 */}
+        <div className="toolhub-rail-foot">
+          <button
+            type="button"
+            className="toolhub-back"
+            aria-label="返回主界面"
+            onClick={() => setView(exitTarget)}
+            onMouseEnter={(e) => showTip('返回主界面', e.currentTarget)}
+            onMouseLeave={hideTip}
+          >
+            {tipNode}
+            <ArrowLeftIcon size={14} />
+            <span>返回主界面</span>
+          </button>
+        </div>
+
         <div className="toolhub-rail-scroll">
           {/* 设置：侧栏顶部第一项（设置统一从工具箱进，主侧栏不再有独立入口） */}
           <button
@@ -163,7 +180,7 @@ export default function ToolsHub({ backView }: { backView?: ViewKey } = {}) {
           <div className="toolhub-rail-label">后端</div>
           {backends.length > 0 ? (
             backends.map((b) => {
-              const on = activeBackend?.name === b.name
+              const on = activeBackendByKind[engineKindOf(b.kind)]?.name === b.name
               return (
                 <button
                   key={b.name}
@@ -208,23 +225,6 @@ export default function ToolsHub({ backView }: { backView?: ViewKey } = {}) {
               ))}
             </>
           )}
-        </div>
-
-        {/* 返回主界面：放在左栏底部，与左侧栏底部「设置」入口同一区域，
-            点进设置后不用把鼠标移到顶部，减少一次大幅移动。 */}
-        <div className="toolhub-rail-foot">
-          <button
-            type="button"
-            className="toolhub-back"
-            aria-label="返回主界面"
-            onClick={() => setView(exitTarget)}
-            onMouseEnter={(e) => showTip('返回主界面', e.currentTarget)}
-            onMouseLeave={hideTip}
-          >
-            {tipNode}
-            <ArrowLeftIcon size={14} />
-            <span>返回主界面</span>
-          </button>
         </div>
       </aside>
 

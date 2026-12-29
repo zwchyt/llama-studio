@@ -149,8 +149,6 @@ const fullApi = {
   listChatTemplates: () => ipcRenderer.invoke('list-chat-templates'),
   listChatTemplatesRefresh: () => ipcRenderer.invoke('list-chat-templates'),
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
-  fetchBinaryUrl: (url: string) => ipcRenderer.invoke('browser-fetch-binary', url) as Promise<{ ok: boolean; contentType?: string; base64?: string; finalUrl?: string; error?: string }>,
-  probePdfUrl: (url: string) => ipcRenderer.invoke('browser-probe-pdf', url) as Promise<{ pdf: boolean; ok: boolean }>,
   getMetricsPolling: () => ipcRenderer.invoke('get-metrics-polling'),
   setMetricsPolling: (enabled: boolean) => ipcRenderer.invoke('set-metrics-polling', enabled),
   getUiSettings: () => ipcRenderer.invoke('get-ui-settings'),
@@ -433,7 +431,6 @@ const fullApi = {
     browserResolve: (id: number, result: Record<string, unknown>) => ipcRenderer.invoke('pi-agent-browser-resolve', id, result),
     browserSetGuest: (id: number | null) => ipcRenderer.invoke('pi-agent-browser-guest', id),
     browserShow: (input: { type: 'file' | 'html' | 'url'; path?: string; html?: string; url?: string; title?: string; page?: number }) => ipcRenderer.invoke('pi-agent-browser-show', input),
-    browserSetPdfView: (active: boolean, rect?: { x: number; y: number; w: number; h: number }) => ipcRenderer.invoke('pi-agent-browser-pdf-view', active, rect),
     browserCapture: (opts: { fullPage: boolean }) => ipcRenderer.invoke('pi-agent-browser-capture', opts),
     undo: (sessionId: string, toolCallId: string) => ipcRenderer.invoke('pi-agent-undo', sessionId, toolCallId),
     // ── 轨迹台账（事件流落盘的查询侧；read 支持 fromSeq 增量）──

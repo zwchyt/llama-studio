@@ -107,12 +107,12 @@
   padding: 8px;
 }
 
-/* 左栏底部固定区：返回主界面按钮，与左侧栏底部「设置」入口同高，
-   进入设置后鼠标不必上移。上边框把它和可滚动列表分开。 */
+/* 左栏顶部固定区：返回主界面按钮，紧随标题栏下方，
+   进入设置后无需滚动到底部即可返回。下边框把它和可滚动列表分开。 */
 .toolhub-rail-foot {
   flex-shrink: 0;
   padding: 10px 12px;
-  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   display: flex;
 }
 

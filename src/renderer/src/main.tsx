@@ -23,7 +23,21 @@ window.addEventListener('unhandledrejection', (e) => {
 // 脚本级异常兜底：接不住的是渲染错误（那些由 AppErrorBoundary 接管），
 // 这里管事件回调 / 定时器 / 模块求值阶段抛出的同步异常——否则用户只会看到"点了没反应"。
 // 用冒泡阶段监听：资源加载失败（图片 404 等）不冒泡到 window，不会误报成界面异常。
+//
+// ResizeObserver 循环提示是浏览器的良性告警：同一帧内的 RO 回调又改了尺寸，
+// 浏览器把未送达的通知顺延到下一帧重发，界面本身不受影响。它是布局阶段的
+// 引擎告警（没有 e.error），不是脚本异常，不应弹「界面异常」吓用户。
+// 文案随 Chromium 版本有两种：新版为 "loop completed with undelivered notifications"，
+// 旧版为 "loop limit exceeded"。
+function isResizeObserverLoopError(message: string): boolean {
+  return (
+    message.includes('ResizeObserver loop completed with undelivered notifications') ||
+    message.includes('ResizeObserver loop limit exceeded')
+  )
+}
+
 window.addEventListener('error', (e) => {
+  if (isResizeObserverLoopError(e.message || '')) return
   console.error('[window.error]', e.error ?? e.message)
   notify(`界面异常：${e.message || '未知错误'}`, 'error')
 })

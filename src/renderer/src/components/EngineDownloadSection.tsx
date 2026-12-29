@@ -92,8 +92,9 @@ export default function EngineDownloadSection({ repo, engineLabel, description, 
   }
 
   return (
-    <div className={`settings-section ev-card--engine ev-eng--${myEngine}`}>
-      <div className="settings-section-title"><Cpu /> {engineLabel} 引擎</div>
+    <div className="ev2-entry" data-engine={myEngine}>
+      <div className="ev2-entry-title"><Cpu /> {engineLabel} 引擎</div>
+      <div className="ev2-entry-main">
       <div className="ev-body">
         <p className="ev-desc">
           {description}
@@ -147,6 +148,7 @@ export default function EngineDownloadSection({ repo, engineLabel, description, 
         </div>
       </div>
       {extra}
+      </div>
     </div>
   )
 }

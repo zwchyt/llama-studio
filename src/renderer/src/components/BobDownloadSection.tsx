@@ -143,8 +143,9 @@ export default function BobDownloadSection() {
   }
 
   return (
-    <div className="settings-section ev-card--engine ev-eng--bob">
-      <div className="settings-section-title"><Box /> Bob 3D</div>
+    <div className="ev2-entry" data-engine="bob">
+      <div className="ev2-entry-title"><Box /> Bob 3D</div>
+      <div className="ev2-entry-main">
       <p className="ev-desc">3D 建模 / 渲染引擎，按版本下载 exe 到 backend/bob/&lt;版本&gt;/。</p>
       {releaseInfo?.error ? (
         <div className="text-danger text-sm">错误：{releaseInfo.error}</div>
@@ -265,6 +266,7 @@ export default function BobDownloadSection() {
         <button className="btn btn-ghost btn-sm" onClick={checkRelease} disabled={checking || !!dlActive}>
           <RefreshCw size={12} className={checking ? 'spin' : ''} /> 自检 / 检查发布
         </button>
+      </div>
       </div>
     </div>
   )

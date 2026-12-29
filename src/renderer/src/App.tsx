@@ -6,7 +6,8 @@ import Sidebar from './components/Sidebar'
 import SplashScreen from './components/SplashScreen'
 import UpdateBannerGroup from './components/UpdateBannerGroup'
 import BackendDownloadBanner from './components/BackendDownloadBanner'
-import { paramSetOf, ENGINE_REPOS } from './utils/engine'
+import { paramSetOf, ENGINE_REPOS, ALL_ENGINES } from './utils/engine'
+import { loadSchema, preloadSchemas } from './utils/commandSchemaCache'
 import { endpointOfCard, probeTargetOf } from './utils/endpoint'
 import { notify } from './store/notificationStore'
 import { playEvent, playNavSound, warmUpAudio } from './utils/sound'
@@ -196,7 +197,6 @@ function AppMain() {
   const setModels = useStore(s => s.setModels)
   const setImageModels = useStore(s => s.setImageModels)
   const setChatTemplates = useStore(s => s.setChatTemplates)
-  const setActiveBackend = useStore(s => s.setActiveBackend)
   const setCommandsSchema = useStore(s => s.setCommandsSchema)
   const setPaths = useStore(s => s.setPaths)
   const setReleaseInfo = useStore(s => s.setReleaseInfo)
@@ -213,6 +213,17 @@ function AppMain() {
     if (!window.api) {
       console.error('[App] window.api 未定义！preload 脚本可能未正确注入。')
       return
+    }
+
+    // 参数 schema 预热延后到首屏绘制后执行：只读 8 个小 JSON（合计约 160KB），
+    // 且完全异步、不 await，不会拖慢启动；用户点开参数设置前就已在内存中就绪。
+    let schemaPreloadTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleSchemaPreload = (backends: Array<{ name: string; kind?: import('../../shared/types').EngineKind }>): void => {
+      if (schemaPreloadTimer) clearTimeout(schemaPreloadTimer)
+      schemaPreloadTimer = setTimeout(() => {
+        schemaPreloadTimer = null
+        preloadSchemas(ALL_ENGINES.map(e => [backends.find(b => b.kind === e)?.name ?? '', e]))
+      }, 300)
     }
 
     useStore.getState().initUiSettings().then(() => {
@@ -235,9 +246,9 @@ function AppMain() {
     useStore.getState().loadModelCapabilities().catch(() => { })
 
     // Stage 2: Default schema (activeBackend watcher at line 200 will re-fetch on backend change)
-    window.api.getCommands('', 'llamacpp').then((cmds) => {
+    loadSchema('', 'llamacpp').then((cmds) => {
       if (cmds) setCommandsSchema(cmds)
-    }).catch(() => { })
+    })
 
     // Stage 1.5: models — CardsView (default) doesn't need it; ModelsView has own loading state
     window.api.listModels()
@@ -288,8 +299,8 @@ function AppMain() {
           ])
           setPaths(paths)
           setBackends(backendsData)
+          scheduleSchemaPreload(backendsData)
           if (backendsData.length > 0) {
-            setActiveBackend(backendsData[0])
             useStore.getState().setBackendsStatus('ready')
           }
           // 空数组保持 'loading'：首次启动时主进程立即返回空数组、扫描在后台进行，
@@ -378,13 +389,11 @@ function AppMain() {
     // 收到广播即视为权威结果：无论是否为空都进入 'ready'，结束首屏 loading 态。
     window.api.onBackendsUpdated((list) => {
       setBackends(list)
+      scheduleSchemaPreload(list)
       useStore.getState().setBackendsStatus('ready')
-      const cur = useStore.getState().activeBackend
-      if ((!cur || !list.some(b => b.name === cur.name)) && list[0]) {
-        setActiveBackend(list[0])
-      }
     })
     return () => {
+      if (schemaPreloadTimer) clearTimeout(schemaPreloadTimer)
       if (engineCheckTimer) window.clearTimeout(engineCheckTimer)
       window.api.removeModelErrorListener()
       window.api.removeModelDiagnosisListener()

@@ -89,8 +89,8 @@ function mergeModelLists(base: ModelFileInfo[], extra: ModelFileInfo[]): ModelFi
 
 export default function CreateModal() {
   const editingTemplate = useStore(s => s.editingTemplate)
-  const { setShowCreateModal, backends, activeBackend, setActiveBackend, addCard, updateCard, models, imageModels, commandsSchema } = useStore(
-    s => ({ setShowCreateModal: s.setShowCreateModal, backends: s.backends, activeBackend: s.activeBackend, setActiveBackend: s.setActiveBackend, addCard: s.addCard, updateCard: s.updateCard, models: s.models, imageModels: s.imageModels, commandsSchema: s.commandsSchema }),
+  const { setShowCreateModal, backends, activeBackend, activeBackendByKind, setActiveBackend, addCard, updateCard, models, imageModels, commandsSchema } = useStore(
+    s => ({ setShowCreateModal: s.setShowCreateModal, backends: s.backends, activeBackend: s.activeBackend, activeBackendByKind: s.activeBackendByKind, setActiveBackend: s.setActiveBackend, addCard: s.addCard, updateCard: s.updateCard, models: s.models, imageModels: s.imageModels, commandsSchema: s.commandsSchema }),
     shallow
   )
   // Initialize form fields directly from editingTemplate — no useEffect needed.
@@ -157,7 +157,8 @@ export default function CreateModal() {
     setParamSet(next)
     setArgs(nextArgs)
     setArgsByParamSet(nextByParamSet)
-    const targetBackend = backends.find(b => b.kind === next)
+    // 优先使用该引擎记住的当前版本，未记住时再取第一个匹配版本
+    const targetBackend = activeBackendByKind[next] ?? backends.find(b => b.kind === next)
     if (targetBackend) {
       setActiveBackend(targetBackend)
       setBackendVersion(targetBackend.name)

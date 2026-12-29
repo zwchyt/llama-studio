@@ -10,7 +10,7 @@
 //    其余协议（javascript: / data: / chrome: …）一律 preventDefault。
 //  - 截图只能作用于「渲染进程上报且确认为本会话创建过的 webview guest」的 id，
 //    避免渲染进程用任意 webContents id 截主窗口等其它页面。
-import { app, nativeImage, webContents, type BrowserWindow, type WebContents } from 'electron'
+import { app, nativeImage, webContents, type WebContents } from 'electron'
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'fs'
 import { join, resolve, sep, dirname } from 'path'
 import { pathToFileURL, fileURLToPath } from 'url'
@@ -43,17 +43,6 @@ const GUEST_WAIT_MS = 6000
 const GUEST_RECOVER_ATTEMPTS = 3
 /** 渲染进程报的「面板没开起来」类失败 —— 只有这类值得重试 */
 const PANEL_NOT_OPEN = /面板/
-
-/** 主窗口引用（由 piAgentIpc 注册时注入）：PDF 视图截图要截主窗口再裁剪 */
-let hostWindow: BrowserWindow | null = null
-export function setBrowserHostWindow(win: BrowserWindow | null): void { hostWindow = win }
-
-/** PDF 视图在窗口内容区里的矩形（CSS 像素）：非 null 表示当前显示的是内置 PDF 查看器 */
-let pdfViewRect: { x: number; y: number; w: number; h: number } | null = null
-export function setBrowserPdfView(active: boolean, rect?: { x: number; y: number; w: number; h: number }): void {
-  if (active && rect && rect.w > 0 && rect.h > 0) pdfViewRect = rect
-  else pdfViewRect = null
-}
 
 /** 本会话创建过的 webview guest id（destroyed 时移除） */
 const liveGuestIds = new Set<number>()
@@ -341,45 +330,6 @@ async function captureFullPage(guest: WebContents): Promise<{ png: Buffer } | { 
 /** 截取当前预览页。fullPage=true 走整页，失败时明确报错而不是退回视口图。 */
 export async function captureBrowser(opts: BrowserCaptureOptions): Promise<BrowserCaptureResult> {
   const fullPage = opts?.fullPage === true
-  // PDF 视图（React 组件，不是 webview）：截主窗口整窗后按 PDF 区域裁剪。
-  // 原有 webview guest 截图路径保持不变，只在 PDF 视图激活时走这个分支。
-  if (pdfViewRect) {
-    if (fullPage) return { ok: false, error: 'PDF 视图暂不支持整页截图（仅当前视口）' }
-    try {
-      const win = hostWindow
-      if (!win || win.isDestroyed()) return { ok: false, error: '主窗口不可用，无法截图' }
-      const shot = await withTimeout(win.webContents.capturePage(), CAPTURE_TIMEOUT_MS, '截图')
-      const size = shot.getSize()
-      const [cw, ch] = win.getContentSize()
-      const sx = cw > 0 ? size.width / cw : 1
-      const sy = ch > 0 ? size.height / ch : 1
-      const r = pdfViewRect
-      const x = Math.max(0, Math.min(size.width - 1, Math.round(r.x * sx)))
-      const y = Math.max(0, Math.min(size.height - 1, Math.round(r.y * sy)))
-      const w = Math.max(1, Math.min(size.width - x, Math.round(r.w * sx)))
-      const h = Math.max(1, Math.min(size.height - y, Math.round(r.h * sy)))
-      const cropped = shot.crop({ x, y, width: w, height: h })
-      const png = cropped.toPNG()
-      if (!png.length) return { ok: false, error: '截图返回空数据' }
-      const saved = ipcInternal.handleSaveBrowserScreenshot?.(png)
-      if (!saved?.ref) return { ok: false, error: saved?.error ?? '截图保存失败' }
-      const dims = cropped.getSize()
-      logInfo(`已截图 PDF 视图 ${dims.width}×${dims.height}`)
-      return {
-        ok: true,
-        imageId: saved.ref,
-        mimeType: 'image/png',
-        width: dims.width || undefined,
-        height: dims.height || undefined,
-        fullPage: false,
-        ...(opts.withImage ? { imageBase64: png.toString('base64') } : {}),
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      console.error('[agent-browser] PDF 截图失败:', msg)
-      return { ok: false, error: msg }
-    }
-  }
   // 面板被关掉（含用户手动关）时不直接报错：先把预览区重新打开，打开失败才返回错误
   const guest = await ensurePreviewVisible()
   if (!guest) {

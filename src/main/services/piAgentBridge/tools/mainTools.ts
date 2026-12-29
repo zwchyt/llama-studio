@@ -1489,7 +1489,7 @@ export async function createMainTools(exec: MainToolExecutors, ctx?: CreateMainT
       '在应用内浏览器预览区打开一个页面。' +
       '最常见的用法：你刚用 Write 把 HTML 写进项目，就用 type:"file" + 那个文件路径直接打开（不要把源码再传一遍）。' +
       '没有落盘的 HTML 片段用 type:"html"；打开网站用 type:"url"（仅 http/https）。' +
-      '此工具只显示页面，不能点击、填写、读取网页内容或执行网页操作；始终复用同一个预览区，不会开新标签页。PDF 链接可用 page 指定页码直接跳转。',
+      '此工具只显示页面，不能点击、填写、读取网页内容或执行网页操作；不同 URL 会在同一个预览面板的新标签页打开，同一 URL 会激活已有标签并刷新。PDF 链接可用 page 指定页码直接跳转。',
     parameters: {
       type: 'object',
       properties: {

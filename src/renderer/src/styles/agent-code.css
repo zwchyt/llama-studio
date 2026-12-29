@@ -4590,17 +4590,20 @@ html.theme-dark .agent-ctx-monitor {
 }
 
 .agent-code-child-wrap.open .agent-code-child-sessions {
-  padding: 4px 0 6px;
+  /* 会话列表与项目名称之间留出更明显的上下间距，拉开层级 */
+  padding: 12px 0 8px;
 }
 
 .agent-code-session-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  /* 项目展开后的子会话 = 第 3 档：左 35、右 175 → 图标落 46px，居在项目行（第 2 档）的正中间 */
+  /* 项目展开后的子会话 = 第 3 档：圆角底框比项目行缩进，但标题文字与项目名对齐
+     （项目标题文字起点 = 16 边距 + 11 内边距 + 14 图标 + 4 间距 + 6 标题内边距 = 51px；
+      会话标题文字起点 = 24 边距 + 21 内边距 + 6 标题内边距 = 51px） */
   margin-left: 24px;
   max-width: 140px;
-  padding: 7px 10px 7px 11px;
+  padding: 7px 10px 7px 21px;
   font-size: 12px;
   color: var(--text-secondary);
   cursor: pointer;
@@ -4619,37 +4622,15 @@ html.theme-dark .agent-ctx-monitor {
   transition: none;
 }
 
-.agent-code-session-item::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--border-strong);
-  transition: background var(--dur-base), transform var(--dur-base);
-}
-
 .agent-code-session-item:hover {
   background: var(--surface-hover);
   color: var(--text);
-}
-
-.agent-code-session-item:hover::before {
-  background: var(--text-muted);
 }
 
 .agent-code-session-item.active {
   background: var(--surface-hover);
   color: var(--text);
   font-weight: 600;
-}
-
-.agent-code-session-item.active::before {
-  background: var(--text);
-  transform: translateY(-50%) scale(1.4);
 }
 
 .agent-code-session-title {

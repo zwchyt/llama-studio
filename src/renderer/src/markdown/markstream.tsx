@@ -176,7 +176,9 @@ function MsLink({ node, ctx, renderNode, indexKey }: MsNodeProps<MsLinkNode>) {
         // 按设置选择打开方式：内置浏览器面板（应用内）或系统默认浏览器
         if (useStore.getState().linkOpenMode === 'inapp' && /^https?:/i.test(href)) {
           window.api.piAgent.browserShow({ type: 'url', url: href, title: href })
-            .then((r) => { if (!r?.ok) window.api.openExternal(href) })
+            // 仅当内置浏览器面板明确未能打开时才退回系统浏览器；
+            // 页面/PDF 加载慢或加载失败由面板内部提示，不再自动弹出桌面浏览器。
+            .then((r) => { if (!r?.ok && /面板/.test(r?.error ?? '')) window.api.openExternal(href) })
             .catch(() => { window.api.openExternal(href) })
         } else {
           window.api.openExternal(href)

@@ -149,3 +149,321 @@
   max-width: 100%;
   vertical-align: top;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   「添加 / 取消参数」面板（EngineParamsPicker）
+   圆角参数卡片 + 加号 / 减号，全部使用现有主题变量，适配深浅主题与渐变主题
+   ══════════════════════════════════════════════════════════════ */
+
+/* 纯白 / 浅灰层次，不引入额外彩色：全部由当前主题的卡面与文字灰度调和，
+   深浅主题与渐变主题下都自然协调。 */
+.param-picker-overlay {
+  --picker-white: var(--surface-solid, var(--surface));
+  --picker-gray-1: color-mix(in srgb, var(--surface-solid, var(--surface)) 94%, var(--text) 6%);
+  --picker-gray-2: color-mix(in srgb, var(--surface-solid, var(--surface)) 86%, var(--text) 14%);
+  --picker-gray-3: color-mix(in srgb, var(--surface-solid, var(--surface)) 74%, var(--text) 26%);
+  --picker-glow: color-mix(in srgb, var(--text) 14%, transparent);
+  z-index: var(--z-modal, 1000);
+}
+
+.param-picker-modal {
+  width: min(960px, calc(100vw - 40px));
+  /* 固定高度：切换分类时参数数量不同也不应让弹窗忽大忽小，内容在 body 内滚动 */
+  height: min(82vh, 860px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-solid, var(--surface));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.param-picker-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.param-picker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.param-picker-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.param-picker-filter {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.param-picker-filter:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.param-picker-filter.active {
+  background: var(--picker-gray-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.param-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  max-width: 320px;
+  color: var(--text-muted);
+}
+
+.param-picker-search .form-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 搜索框下方一排分类主标签：点击直接聚焦到对应分类 */
+.param-picker-category-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.param-picker-category-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), border-color var(--transition), box-shadow 150ms ease;
+}
+
+.param-picker-category-tag:hover {
+  background: var(--picker-gray-1);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.param-picker-category-tag.active {
+  background: var(--picker-gray-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 0 0 3px var(--picker-glow);
+}
+
+.param-picker-category-tag.empty {
+  opacity: .5;
+}
+
+.param-picker-category-count {
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--picker-gray-1);
+}
+
+.param-picker-category-tag.active .param-picker-category-count {
+  color: var(--text);
+  background: var(--picker-white);
+}
+
+.param-picker-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+}
+
+.param-picker-group {
+  margin-bottom: 22px;
+}
+
+.param-picker-group:last-child {
+  margin-bottom: 0;
+}
+
+.param-picker-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .4px;
+  color: var(--text);
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.param-picker-group-count {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.param-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+
+.param-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition);
+}
+
+.param-chip:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.param-chip.added {
+  border-color: var(--border-strong);
+  background: var(--picker-gray-1);
+}
+
+.param-chip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.param-chip-arg {
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-size: 11px;
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.param-chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  transition: background var(--transition), color var(--transition), border-color var(--transition), transform 150ms ease, box-shadow 150ms ease;
+}
+
+.param-chip.added .param-chip-toggle {
+  background: var(--picker-white);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* 鼠标移到卡片或加号/减号上时的即时反馈（只用灰度层次） */
+.param-chip:hover .param-chip-toggle {
+  border-color: var(--text);
+  color: var(--text);
+  transform: scale(1.12);
+}
+
+.param-chip.added:hover .param-chip-toggle {
+  background: var(--picker-gray-2);
+  box-shadow: 0 0 0 3px var(--picker-glow);
+}
+
+.param-chip-toggle:hover {
+  background: var(--picker-gray-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+  transform: scale(1.22);
+}
+
+.param-chip:active .param-chip-toggle {
+  transform: scale(0.9);
+}
+
+.param-chip-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.param-chip-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.param-chip-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.param-chip-meta span {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+/* 引擎切换行旁的「添加 / 取消参数」按钮 */
+.param-manage-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

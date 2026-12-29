@@ -1,9 +1,12 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react'
+import React, { useMemo, useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useStore } from '../store/useStore'
 import { shallow } from 'zustand/shallow'
-import { ChevronDown, ChevronRight, Copy, Check, Search, Lock, Mountain, Rocket } from 'lucide-react'
+import { ChevronDown, ChevronRight, Copy, Check, Search, Lock, Mountain, Rocket, Plus, Minus } from 'lucide-react'
+import EngineParamsPicker, { type PickerFilter } from './EngineParamsPicker'
+import { visibleArgsForEngine, defaultVisibleArgsForEngine } from '../utils/visibleParams'
 import { CpuIcon, ZapIcon, TimerIcon, SparklesIcon, ImageIcon, AudioLinesIcon } from '@animateicons/react/lucide'
-import type { CommandParam, TemplateArgs, CommandsSchema } from '../../../shared/types'
+import type { CommandParam, TemplateArgs, EngineKind } from '../../../shared/types'
+import { getCachedSchema, loadSchema, preloadSchemas, subscribeSchemaCache } from '../utils/commandSchemaCache'
 import { iconComponents } from '../utils/iconMap'
 import { ENGINE_LABELS, paramSetOf, ALL_ENGINES } from '../utils/engine'
 import CustomSelect from './CustomSelect'
@@ -23,21 +26,22 @@ interface Props {
   modelPathFallback?: string
   serverPortFallback?: number
   disabled?: boolean
-  /** 参数集选择（参数设置里切换）：'llamacpp' → commands.json，'tensorsharp' → commands-tensorsharp.json，llama.cpp 分支 → 各自专属文件 */
+  /** 参数集选择（参数设置里切换）：'llamacpp' → commands-llamacpp.json，'tensorsharp' → commands-tensorsharp.json，llama.cpp 分支 → 各自专属文件 */
   paramSet?: 'llamacpp' | 'tensorsharp' | 'turboquant' | 'beellama' | 'sdcpp' | 'audiocpp' | 'basalt' | 'unsloth'
   onParamSetChange?: (s: 'llamacpp' | 'tensorsharp' | 'turboquant' | 'beellama' | 'sdcpp' | 'audiocpp' | 'basalt' | 'unsloth') => void
 }
 export default function CmdParamsEditor({ templateId, backendName, args, onChange, modelPathFallback, serverPortFallback, disabled: disabledProp, paramSet, onParamSetChange }: Props) {
-  const { commandsSchema, updateCard, cards, imageModels, chatTemplates, backends, models } = useStore(s => ({ commandsSchema: s.commandsSchema, updateCard: s.updateCard, cards: s.cards, imageModels: s.imageModels, chatTemplates: s.chatTemplates, backends: s.backends, models: s.models }), shallow)
+  const { engineVisibleParams, setEngineVisibleParams, toggleEngineVisibleParam, updateCard, cards, imageModels, chatTemplates, backends, models } = useStore(s => ({ engineVisibleParams: s.engineVisibleParams, setEngineVisibleParams: s.setEngineVisibleParams, toggleEngineVisibleParam: s.toggleEngineVisibleParam, updateCard: s.updateCard, cards: s.cards, imageModels: s.imageModels, chatTemplates: s.chatTemplates, backends: s.backends, models: s.models }), shallow)
   // stable-diffusion.cpp 图像生成组件下拉数据源（来自设置里的 sd 模型文件夹）
   const sdVaeModels = models.filter(m => m.sdRole === 'vae')
   const sdLlmModels = models.filter(m => m.sdRole === 'llm')
   const setChatTemplates = useStore(s => s.setChatTemplates)
   const [searchQuery, setSearchQuery] = useState('')
+  const [pickerFilter, setPickerFilter] = useState<PickerFilter | null>(null)
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set())
   const [descTooltip, setDescTooltip] = useState<{ text: string; x: number; y: number } | null>(null)
   const [copiedParam, setCopiedParam] = useState<string | null>(null)
-  const initialSchemaRef = useRef(true)
+
   // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；disabled 按钮包 span，return 里放一次 {tipNode}）
   // 注意：cmd 描述的 descTooltip 是自带自定义气泡，不动，只换原生提示
   const { tipHandlers: tip, tipNode } = useBubbleTip()
@@ -70,16 +74,22 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
   // 预览 exe 跟随参数集：参数集决定命令格式，与实际后端 exe 无关
   const backendExe = isTensorSharp ? 'TensorSharp.Server.Host.exe' : isSdcpp ? 'sd-server' : isAudiocpp ? 'audiocpp_server.exe' : isBasalt ? 'basalt.exe serve' : 'llama-server'
   const activeArgs = args
-  // 按参数集拉取专属 schema（llama.cpp → commands.json，TensorSharp → commands-tensorsharp.json）
-  const [localSchema, setLocalSchema] = useState<CommandsSchema | null>(null)
+  // 读取共享缓存（同步命中，切换引擎无需等待 IPC）；缺失时按需加载
+  const activeSchema = useSyncExternalStore(
+    subscribeSchemaCache,
+    () => getCachedSchema(backendName ?? '', effectiveParamSet),
+    () => null
+  )
+  useEffect(() => { void loadSchema(backendName ?? '', effectiveParamSet) }, [backendName, effectiveParamSet])
+  // 挂载时并行预热全部引擎的 schema
   useEffect(() => {
-    let cancelled = false
-    window.api.getCommands(backendName ?? '', effectiveParamSet).then((cmds) => {
-      if (!cancelled && cmds) setLocalSchema(cmds)
-    }).catch(() => {})
-    return () => { cancelled = true }
-  }, [backendName, effectiveParamSet])
-  const activeSchema = localSchema ?? commandsSchema
+    const entries: Array<[string, Exclude<EngineKind, 'other'>]> = [[backendName ?? '', effectiveParamSet]]
+    for (const e of ALL_ENGINES) {
+      entries.push([backends.find(b => b.kind === e)?.name ?? '', e])
+    }
+    preloadSchemas(entries)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // 当前参数集允许的参数名集合（用于预览过滤：只显示属于当前参数集的参数）
   const allowedArgs = useMemo(() => {
     if (!activeSchema) return new Set<string>()
@@ -92,6 +102,12 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
     }
     return s
   }, [activeSchema])
+  // 当前引擎在参数设置中允许显示的参数（null = 全部显示）
+  const visibleSet = useMemo(() => {
+    const list = visibleArgsForEngine(engineVisibleParams, effectiveParamSet)
+    return list === null ? null : new Set(list)
+  }, [engineVisibleParams, effectiveParamSet])
+  const isVisible = (arg: string) => visibleSet === null || visibleSet.has(arg)
   const handleParamSetChange = (next: 'llamacpp' | 'tensorsharp' | 'turboquant' | 'beellama' | 'sdcpp' | 'audiocpp' | 'basalt' | 'unsloth') => {
     if (next === effectiveParamSet) return
     onParamSetChange?.(next)
@@ -101,20 +117,15 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
     window.api.listChatTemplates().then(setChatTemplates).catch(() => {})
   }, [])
 
+  // 切换引擎后按新 schema 的分类重新计算折叠状态，避免沿用上一个引擎的展开状态造成高度突变
   useEffect(() => {
-    if (activeSchema) {
-      if (initialSchemaRef.current) {
-        initialSchemaRef.current = false
-        const initialCollapsed = new Set<string>()
-        // 非 llama.cpp 系引擎参数少且无“主要设置”摘取，默认全部展开直接可见
-        if (isLlamaFamily) {
-          activeSchema.categories.forEach(cat => {
-            initialCollapsed.add(cat.name)
-          })
-        }
-        setCollapsedCategories(initialCollapsed)
-      }
+    if (!activeSchema) return
+    const nextCollapsed = new Set<string>()
+    // 非 llama.cpp 系引擎参数少且无“主要设置”摘取，默认全部展开直接可见
+    if (isLlamaFamily) {
+      activeSchema.categories.forEach(cat => nextCollapsed.add(cat.name))
     }
+    setCollapsedCategories(nextCollapsed)
   }, [activeSchema, isLlamaFamily])
 
   interface PreviewParam {
@@ -200,19 +211,21 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
       return activeSchema.categories.map(cat => ({
         ...cat,
         commands: cat.commands.filter(cmd =>
-          cmd.label.toLowerCase().includes(q) ||
-          cmd.arg.toLowerCase().includes(q) ||
-          (cmd.short && cmd.short.toLowerCase().includes(q))
+          isVisible(cmd.arg) && (
+            cmd.label.toLowerCase().includes(q) ||
+            cmd.arg.toLowerCase().includes(q) ||
+            (cmd.short && cmd.short.toLowerCase().includes(q))
+          )
         )
       })).filter(cat => cat.commands.length > 0)
     }
     let allCommands: CommandParam[] = []
     activeSchema.categories.forEach(cat => allCommands.push(...cat.commands))
     // “主要设置”（常用核心参数）只对 llama.cpp 系引擎摘取；其他引擎直接展示各自分类的全部参数
-    const featuredCommands = isLlamaFamily ? allCommands.filter(c => FEATURED_ARGS.includes(c.arg)) : []
+    const featuredCommands = isLlamaFamily ? allCommands.filter(c => isVisible(c.arg) && FEATURED_ARGS.includes(c.arg)) : []
     const cats = activeSchema.categories.map(cat => ({
       ...cat,
-      commands: cat.commands.filter(c => !isLlamaFamily || !FEATURED_ARGS.includes(c.arg))
+      commands: cat.commands.filter(c => isVisible(c.arg) && (!isLlamaFamily || !FEATURED_ARGS.includes(c.arg)))
     })).filter(cat => cat.commands.length > 0)
     if (featuredCommands.length > 0) {
       featuredCommands.sort((a, b) => FEATURED_ARGS.indexOf(a.arg) - FEATURED_ARGS.indexOf(b.arg))
@@ -223,7 +236,7 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
       })
     }
     return cats
-  }, [activeSchema, searchQuery, isLlamaFamily])
+  }, [activeSchema, searchQuery, isLlamaFamily, visibleSet])
   if (!activeSchema) {
     return <div className="text-muted text-sm">No commands schema loaded. Ensure a backend is installed.</div>
   }
@@ -376,6 +389,7 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
     )
   }
   return (
+    <>
     <div className="params-editor-container">
       {tipNode}
       {disabled && isRunning && (
@@ -391,7 +405,6 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
         </div>
       )}
       <div className="param-set-row" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-        <span className="text-muted text-sm" style={{ flexShrink: 0 }}>参数集</span>
         <div className="launch-mode-row" style={{ flex: 1 }}>
           {ALL_ENGINES.map(e => {
             const installed = backends.some(b => b.kind === e)
@@ -420,19 +433,43 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
           })}
         </div>
       </div>
-      <div className="params-search-box">
-        <Search size={16} style={{ color: 'var(--text-muted)' }} />
-        <input
-          type="text"
-          className="form-input"
-          placeholder="Search parameters..."
-          value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-        />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+        <div className="params-search-box" style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+          <Search size={16} style={{ color: 'var(--text-muted)' }} />
+          <input
+            type="text"
+            className="form-input"
+            placeholder="搜索参数..."
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+          />
+        </div>
+        <div className="param-manage-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={disabled}
+            onClick={() => setPickerFilter('not-added')}
+            title="从该引擎的全部启动参数中选择要显示的项"
+          >
+            <Plus size={12} /> 添加参数
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={disabled}
+            onClick={() => setPickerFilter('added')}
+            title="取消已显示的参数（不会删除已填写的值）"
+          >
+            <Minus size={12} /> 取消参数
+          </button>
+        </div>
       </div>
       <div className="params-scroll-area" style={disabled ? { opacity: 0.55, pointerEvents: 'none', userSelect: 'none' } : {}}>
         {filteredCategories.length === 0 ? (
-          <div className="text-center py-6 text-sm text-muted">No parameters matched your search.</div>
+          <div className="text-center py-6 text-sm text-muted">
+            {visibleSet && visibleSet.size === 0 ? '当前引擎尚未显示任何参数，点击上方「添加参数」选择。' : 'No parameters matched your search.'}
+          </div>
         ) : (
           filteredCategories.map((cat) => {
             const isCollapsed = isCategoryCollapsed(cat.name)
@@ -509,5 +546,17 @@ export default function CmdParamsEditor({ templateId, backendName, args, onChang
         </div>
       )}
     </div>
+    {pickerFilter && activeSchema && (
+      <EngineParamsPicker
+        engine={effectiveParamSet}
+        schema={activeSchema}
+        visibleArgs={visibleArgsForEngine(engineVisibleParams, effectiveParamSet)}
+        initialFilter={pickerFilter}
+        onToggle={arg => toggleEngineVisibleParam(effectiveParamSet, arg)}
+        onReset={() => setEngineVisibleParams(effectiveParamSet, defaultVisibleArgsForEngine(effectiveParamSet))}
+        onClose={() => setPickerFilter(null)}
+      />
+    )}
+    </>
   )
 }

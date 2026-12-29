@@ -1688,11 +1688,14 @@ textarea {
 
 .params-scroll-area {
   padding-right: 8px;
+  scrollbar-gutter: stable;
 }
 
+/* 固定高度：切换引擎时分类标签行数会变，固定弹窗尺寸才能避免在居中容器里上下跳动 */
 .modal-params {
   width: 720px;
   max-width: 95vw;
+  height: min(86vh, 780px);
   max-height: 90vh;
 }
 
@@ -1729,7 +1732,9 @@ textarea {
 .param-tabs {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 4px;
+  min-height: 66px;
   padding: 0 20px 12px;
   flex-shrink: 0;
   background: var(--surface);
@@ -1774,6 +1779,7 @@ textarea {
 .param-content {
   padding: 20px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   flex: 1;
   min-height: 0;
 }

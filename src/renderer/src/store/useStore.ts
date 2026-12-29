@@ -1,8 +1,31 @@
 import { createWithEqualityFn } from 'zustand/traditional'
 import type { AgentMessage, AgentMode, AgentProject } from '../../../shared/types'
 import { shallow } from 'zustand/shallow'
-import type { Template, BackendVersion, CommandsSchema, ReleaseInfo, AppUpdateInfo, RunningStatus, ModelMetrics, SystemMetrics, ModelDownloadPhase, HfDownloadPhase, ModelEndpoint } from '../../../shared/types'
+import type { EngineKind, Template, BackendVersion, CommandsSchema, ReleaseInfo, AppUpdateInfo, RunningStatus, ModelMetrics, SystemMetrics, ModelDownloadPhase, HfDownloadPhase, ModelEndpoint } from '../../../shared/types'
 import { applySilkTheme, defaultSilkValue, NO_BACKGROUND_VALUE, SILK_VALUE_PREFIX, silkThemeOf } from '../themes/silkThemes'
+import { loadEngineVisibleParams, saveEngineVisibleParams, visibleArgsForEngine, type EngineVisibleParams } from '../utils/visibleParams'
+import { ALL_BACKEND_KINDS, engineKindOf } from '../utils/engine'
+
+// 按引擎记住的当前版本名（跨重启持久化；后端列表加载后由 setBackends 按名字还原）
+const ACTIVE_BACKEND_BY_KIND_KEY = 'activeBackendByKind'
+function loadActiveBackendNames(): Partial<Record<EngineKind, string>> {
+  try {
+    const raw = localStorage.getItem(ACTIVE_BACKEND_BY_KIND_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch { return {} }
+}
+function saveActiveBackendNames(map: Partial<Record<EngineKind, BackendVersion>>) {
+  try {
+    const names: Partial<Record<EngineKind, string>> = {}
+    for (const kind of ALL_BACKEND_KINDS) {
+      const b = map[kind]
+      if (b) names[kind] = b.name
+    }
+    localStorage.setItem(ACTIVE_BACKEND_BY_KIND_KEY, JSON.stringify(names))
+  } catch { /* ignore */ }
+}
 interface CardState {
   template: Template
   status: RunningStatus
@@ -160,7 +183,11 @@ interface AppStore {
   imageModels: ModelFileInfo[]
   chatTemplates: ModelFileInfo[]
   activeBackend: BackendVersion | null
+  /** 每个引擎各自记住的当前后端版本（按真实引擎身份分组，other 独立槽位） */
+  activeBackendByKind: Partial<Record<EngineKind, BackendVersion>>
   commandsSchema: CommandsSchema | null
+  /** 每个引擎在参数设置中显示的参数（null = 全部显示）；由「添加/取消参数」面板维护并持久化 */
+  engineVisibleParams: EngineVisibleParams
   releaseInfo: ReleaseInfo | null
   /** 四引擎自动检测结果：repo → ReleaseInfo（启动 10s 后并行检测写入） */
   engineReleases: Record<string, ReleaseInfo | null>
@@ -212,6 +239,10 @@ interface AppStore {
   setShowCreateModal: (show: boolean, template?: Template | null) => void
   setActiveBackend: (b: BackendVersion) => void
   setCommandsSchema: (s: CommandsSchema) => void
+  /** 更新某引擎显示的参数；args=null 表示显示全部 */
+  setEngineVisibleParams: (engine: Exclude<EngineKind, 'other'>, args: string[] | null) => void
+  /** 切换单个参数在某引擎下的显示状态 */
+  toggleEngineVisibleParam: (engine: Exclude<EngineKind, 'other'>, arg: string) => void
   setBackends: (b: BackendVersion[]) => void
   setBackendsStatus: (s: BackendListStatus) => void
   setBackendsReady: (v: boolean) => void
@@ -410,8 +441,8 @@ interface AppStore {
 // createWithEqualityFn + shallow 作为默认相等函数：消除 useStore(selector, shallow) 的弃用警告，
 // 且所有现有 useStore(s => ({...}), shallow) 调用处无需改动。
 export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
-  cards: [], modelEndpoints: [] as ModelEndpoint[], backends: [], backendsStatus: 'loading' as BackendListStatus, backendsReady: false, models: [], imageModels: [], chatTemplates: [], activeBackend: null,
-  commandsSchema: null, releaseInfo: null, engineReleases: {}, paths: null,
+  cards: [], modelEndpoints: [] as ModelEndpoint[], backends: [], backendsStatus: 'loading' as BackendListStatus, backendsReady: false, models: [], imageModels: [], chatTemplates: [], activeBackend: null, activeBackendByKind: {},
+  commandsSchema: null, engineVisibleParams: loadEngineVisibleParams(), releaseInfo: null, engineReleases: {}, paths: null,
   view: 'cards', showCreateModal: false, editingTemplate: null,
   updateDismissed: false, checkingUpdate: false, downloadProgress: null,
   appReleaseInfo: null, appUpdateDismissed: false, appDownloadProgress: null, appCheckingUpdate: false,
@@ -477,9 +508,49 @@ export const useStore = createWithEqualityFn<AppStore>((set, get) => ({
   setAgentUpdates: (u) => set({ agentUpdates: u }),
   setAgentUpdatesLoading: (v) => set({ agentUpdatesLoading: v }),
   setShowCreateModal: (show, template = null) => set({ showCreateModal: show, editingTemplate: template }),
-  setActiveBackend: (b) => set({ activeBackend: b }),
+  // 设为当前后端时，同时更新该引擎的独立当前版本；全局 activeBackend 仍指向最近一次选择的后端
+  setActiveBackend: (b) => set(s => {
+    const activeBackendByKind = { ...s.activeBackendByKind, [engineKindOf(b.kind)]: b }
+    saveActiveBackendNames(activeBackendByKind)
+    return { activeBackend: b, activeBackendByKind }
+  }),
   setCommandsSchema: (s) => set({ commandsSchema: s }),
-  setBackends: (b) => set({ backends: b }),
+  setEngineVisibleParams: (engine, args) => {
+    const next = { ...get().engineVisibleParams, [engine]: args }
+    saveEngineVisibleParams(next)
+    set({ engineVisibleParams: next })
+  },
+  toggleEngineVisibleParam: (engine, arg) => {
+    const map = get().engineVisibleParams
+    const current = visibleArgsForEngine(map, engine) ?? []
+    const nextArgs = current.includes(arg) ? current.filter(a => a !== arg) : [...current, arg]
+    const next = { ...map, [engine]: nextArgs }
+    saveEngineVisibleParams(next)
+    set({ engineVisibleParams: next })
+  },
+  // 后端列表刷新时，按引擎校正各自的当前版本（保留用户已选且仍存在的版本，否则取该引擎第一个）
+  setBackends: (list) => set(s => {
+    const byName = new Map(list.map(b => [b.name, b]))
+    const savedNames = loadActiveBackendNames()
+    const nextByKind: Partial<Record<EngineKind, BackendVersion>> = {}
+    for (const kind of ALL_BACKEND_KINDS) {
+      const sameKind = list.filter(b => engineKindOf(b.kind) === kind)
+      if (!sameKind.length) continue
+      const prev = s.activeBackendByKind[kind]
+      const rememberedName = prev && engineKindOf(prev.kind) === kind ? prev.name : savedNames[kind]
+      const remembered = rememberedName ? byName.get(rememberedName) : undefined
+      nextByKind[kind] = remembered && engineKindOf(remembered.kind) === kind ? remembered : sameKind[0]
+    }
+    saveActiveBackendNames(nextByKind)
+    const preserved = s.activeBackend && byName.has(s.activeBackend.name) ? byName.get(s.activeBackend.name)! : null
+    const preferredKind = preserved
+      ? engineKindOf(preserved.kind)
+      : (s.activeBackend ? engineKindOf(s.activeBackend.kind) : 'llamacpp')
+    const activeBackend = (preserved && (nextByKind[engineKindOf(preserved.kind)] ?? preserved).name === preserved.name)
+      ? preserved
+      : (nextByKind[preferredKind] ?? list[0] ?? null)
+    return { backends: list, activeBackendByKind: nextByKind, activeBackend }
+  }),
   setBackendsStatus: (s) => set({ backendsStatus: s }),
   setBackendsReady: (v) => set({ backendsReady: v }),
   setModels: (m) => set({ models: m }),

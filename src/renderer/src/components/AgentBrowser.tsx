@@ -4,7 +4,6 @@ import type { MousePointerClickIconHandle } from '@animateicons/react/lucide'
 import '../styles/agent-browser.css'
 import { registerBrowserNavigator } from './agent-code/utils/browserController'
 import { useBubbleTip } from './useBubbleTip'
-import BrowserPdfView from './agent-code/agent-preview/BrowserPdfView'
 import { useThemeStore } from '../store/themeStore'
 // 注释工具脚本（?raw 打包为字符串）：webview dom-ready 后 executeJavaScript 注入。
 // 不走 webview preload 属性——preload 仅接受 file: 协议，dev 模式（http 页面）无法加载。
@@ -60,11 +59,11 @@ export function formatAnnotations(list: UiAnnotation[]): string {
       if (a.kind === 'area' && a.rect) {
         l.push('- 类型: 区域')
         l.push(`- 区域: ${Math.round(a.rect.w)}×${Math.round(a.rect.h)} @ (${Math.round(a.rect.x)}, ${Math.round(a.rect.y)})（视口坐标）`)
-        if (a.elements.length) l.push(`- 覆盖元素: ${a.elements.map(e => '`' + e.selector + '`').join(' / ')}`)
+        if (a.elements.length) l.push('- 覆盖元素: ' + a.elements.map(e => '`' + e.selector + '`').join(' / '))
       } else if (a.kind === 'multi') {
-        l.push(`- 类型: 多选（${a.elements.length} 个元素）`)
+        l.push('- 类型: 多选（' + a.elements.length + ' 个元素）')
         a.elements.forEach(e => l.push(`- 选择器: \`${e.selector}\`（<${e.tag}${e.name ? ' ' + e.name : ''}>${e.summary ? ' "' + e.summary + '"' : ''}）`))
-        if (style) l.push(`- 计算样式: ${style}`)
+        if (style) l.push('- 计算样式: ' + style)
       } else if (a.kind === 'text') {
         l.push('- 类型: 文本')
         if (a.text) l.push(`- 引用文本: "${a.text}"`)
@@ -75,8 +74,8 @@ export function formatAnnotations(list: UiAnnotation[]): string {
         l.push(`- 选择器: \`${e.selector || ''}\``)
         l.push(`- 元素: <${e.tag || ''}${e.name ? ' ' + e.name : ''}>`)
         if (e.summary) l.push(`- 文本: "${e.summary}"`)
-        if (a.component) l.push(`- React 组件链: ${a.component}`)
-        if (style) l.push(`- 计算样式: ${style}`)
+        if (a.component) l.push('- React 组件链: ' + a.component)
+        if (style) l.push('- 计算样式: ' + style)
       }
       return l.filter(Boolean).join('\n')
     }),
@@ -100,169 +99,245 @@ function isPdfUrl(u: string): boolean {
   }
 }
 
-/** 综合判断是否 PDF：.pdf 后缀直接认；/pdf/ 路径（如 arXiv）先让主进程校验 Content-Type，
- *  避免 /pdf/ 路径的 HTML 页被误判；普通 URL 不额外探测（不增加导航延迟） */
-async function detectPdfUrl(u: string): Promise<boolean> {
+/** PDF 链接（.pdf 后缀或 /pdf/ 路径，如 arXiv）：原生查看器按 Content-Type 自动识别 PDF，
+ *  这里只用于判断能否把 browser_show 的 page 参数拼成 #page=N。 */
+function isPdfLikeUrl(u: string): boolean {
   if (isPdfUrl(u)) return true
-  let path = ''
-  try { path = new URL(u).pathname } catch { return false }
-  if (!/\/pdf\//i.test(path) && !/\/pdf$/i.test(path)) return false
   try {
-    const r = await window.api.probePdfUrl(u)
-    if (r && r.ok) return r.pdf === true
-  } catch { /* 探测失败退回路径启发 */ }
-  return true
+    const path = new URL(u).pathname
+    return /\/pdf\//i.test(path) || /\/pdf$/i.test(path)
+  } catch { return false }
 }
 
-export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToInput }: { visible?: boolean; onSendToAgent?: (text: string, label?: string) => void; onQuoteToInput?: (text: string, label?: string) => void }) {
-  // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；return 里放一次 {tipNode}）
-  const { tipHandlers: tip, tipNode, showTip, hideTip } = useBubbleTip()
-  const theme = useThemeStore(s => s.theme)
+/** PDF 页码跳转：Chromium 原生 PDF 查看器支持 #page=N */
+function withPdfPage(u: string, page: number | undefined): string {
+  if (typeof page !== 'number' || !Number.isFinite(page) || page < 1) return u
+  if (!isPdfLikeUrl(u)) return u
+  try {
+    const url = new URL(u)
+    url.hash = `page=${Math.floor(page)}`
+    return url.toString()
+  } catch { return u }
+}
+
+// ── 多标签模型 ─────────────────────────────────────────────
+// 每个标签持有自己的 URL / 标题 / 历史状态 / 缩放 / 注释，对应一个独立 <webview>。
+// 面板可见时非激活标签保留 webview（display:none）以保留页面与前进后退历史；
+// 面板隐藏（visible=false）时全部卸载，只保留标签数据，重新显示时按 URL 重新加载。
+const MAX_TABS = 10
+let tabSeq = 0
+
+interface BrowserTab {
+  id: string
+  /** webview 的 src：创建时确定的初始 URL（隐藏后重新显示时按它加载） */
+  url: string
+  /** 地址栏显示的 URL（跟随页面内导航更新） */
+  inputUrl: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  error: string | null
+  crashed: boolean
+  unresponsive: boolean
+  zoom: number
+  annotateActive: boolean
+  annotations: UiAnnotation[]
+}
+
+function createTab(url = '', title = ''): BrowserTab {
+  return {
+    id: `browser-tab-${++tabSeq}`,
+    url,
+    inputUrl: url,
+    title,
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+    error: null,
+    crashed: false,
+    unresponsive: false,
+    zoom: 1,
+    annotateActive: false,
+    annotations: [],
+  }
+}
+
+function tabLabel(tab: BrowserTab): string {
+  if (tab.title) return tab.title
+  const raw = tab.inputUrl || tab.url
+  if (!raw) return '新标签页'
+  try {
+    const u = new URL(raw)
+    const path = u.pathname && u.pathname !== '/' ? u.pathname : ''
+    return (u.host + path).slice(0, 60)
+  } catch {
+    return raw.slice(0, 60)
+  }
+}
+
+/** 同 URL 匹配（忽略 hash：PDF 的 #page=N 差异仍算同一个文档） */
+function normalizeForMatch(u: string): string {
+  try {
+    const url = new URL(u)
+    url.hash = ''
+    return url.toString()
+  } catch { return u }
+}
+
+type NavResult = { ok: boolean; title?: string; url?: string; error?: string }
+
+function BrowserTabPane({
+  tab, active, visible, theme,
+  onRegister, onUpdate, onNavSettled, onDomReady, onNewWindow, onSend, onQuote,
+}: {
+  tab: BrowserTab
+  active: boolean
+  visible: boolean
+  theme: string
+  onRegister: (id: string, el: WebviewElement | null) => void
+  onUpdate: (id: string, patch: Partial<BrowserTab> | ((t: BrowserTab) => Partial<BrowserTab>)) => void
+  onNavSettled: (id: string, r: NavResult) => void
+  onDomReady: (id: string, wv: WebviewElement) => void
+  onNewWindow: (url: string) => void
+  onSend: (text: string, label?: string) => void
+  onQuote: (text: string, label?: string) => void
+}) {
+  const wvRef = useRef<WebviewElement | null>(null)
+  // webview 是否已完成挂载并触发过 dom-ready：未就绪时调 executeJavaScript 会抛
+  const readyRef = useRef(false)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
   const themeRef = useRef(theme)
   themeRef.current = theme
-  const sendRef = useRef(onSendToAgent)
-  sendRef.current = onSendToAgent
-  const quoteRef = useRef(onQuoteToInput)
-  quoteRef.current = onQuoteToInput
-  const [initialUrl, setInitialUrl] = useState('')
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null)
-  const [pdfReloadKey, setPdfReloadKey] = useState(0)
-  // PDF 页码跳转请求（seq 保证同一页重复请求也能触发跳转）
-  const [pdfPageReq, setPdfPageReq] = useState<{ page: number; seq: number } | null>(null)
-  const pdfHostRef = useRef<HTMLDivElement | null>(null)
-  const [inputUrl, setInputUrl] = useState('')
-  const [title, setTitle] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [canGoBack, setCanGoBack] = useState(false)
-  const [canGoForward, setCanGoForward] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [crashed, setCrashed] = useState(false)
-  const [unresponsive, setUnresponsive] = useState(false)
-  const [zoom, setZoom] = useState(1)
-  const [annotateActive, setAnnotateActive] = useState(false)
-  const [annotations, setAnnotations] = useState<UiAnnotation[]>([])
-  const zoomRef = useRef(zoom)
-  useEffect(() => { zoomRef.current = zoom }, [zoom])
-  const webviewRef = useRef<WebviewElement | null>(null)
-  // 元素选择按钮的动态指针图标：悬停时播放点击动画
-  const annotateIconRef = useRef<MousePointerClickIconHandle>(null)
-  // webview 是否已完成挂载并触发过 dom-ready：未就绪时调 executeJavaScript 会抛
-  // "The WebView must be attached to the DOM and the dom-ready event emitted..."
-  const readyRef = useRef(false)
+  const onRegisterRef = useRef(onRegister)
+  onRegisterRef.current = onRegister
+  const onUpdateRef = useRef(onUpdate)
+  onUpdateRef.current = onUpdate
+  const onNavSettledRef = useRef(onNavSettled)
+  onNavSettledRef.current = onNavSettled
+  const onDomReadyRef = useRef(onDomReady)
+  onDomReadyRef.current = onDomReady
+  const onNewWindowRef = useRef(onNewWindow)
+  onNewWindowRef.current = onNewWindow
+  const onSendRef = useRef(onSend)
+  onSendRef.current = onSend
+  const onQuoteRef = useRef(onQuote)
+  onQuoteRef.current = onQuote
+
   const execPage = useCallback((code: string) => {
-    const wv = webviewRef.current
+    const wv = wvRef.current
     if (!wv || !readyRef.current) return
     try { void wv.executeJavaScript(code).catch(() => {}) } catch {}
   }, [])
-  const inputRef = useRef<HTMLInputElement>(null)
 
-  // ── Agent browser_show：受控导航 ──
-  // 主进程已校验/落盘出最终 URL，这里只负责让预览区加载它，并把加载结果回传主进程。
-  // 回执由 did-stop-loading / did-fail-load 触发，本侧再兜一层超时避免工具永久挂起。
-  const pendingNavRef = useRef<{ resolve: (r: { ok: boolean; title?: string; url?: string; error?: string }) => void; timer: ReturnType<typeof setTimeout>; url: string } | null>(null)
-  // 导航回执里要带页面标题，但 navigator 只注册一次（闭包会固定），故用 ref 镜像 title
-  const titleRef = useRef('')
-  const settleNav = useCallback((r: { ok: boolean; title?: string; url?: string; error?: string }) => {
-    const p = pendingNavRef.current
-    if (!p) return
-    pendingNavRef.current = null
-    clearTimeout(p.timer)
-    p.resolve(r)
-  }, [])
+  const setWvRef = useCallback((el: any) => {
+    const node = el as WebviewElement | null
+    wvRef.current = node
+    onRegisterRef.current(tab.id, node)
+  }, [tab.id])
 
+  const hasWebview = visible && !!tab.url
+
+  // webview 事件绑定（visible 或 URL 变化导致 webview 重新挂载时重绑）
   useEffect(() => {
-    const off = registerBrowserNavigator(async (cmd) => {
-      setInputUrl(cmd.url)
-      setError(null)
-      setCrashed(false)
-      setUnresponsive(false)
-      // PDF 链接：用内置 pdf.js 查看器（文本层可选，支持选区浮层）
-      if (await detectPdfUrl(cmd.url)) {
-        setPdfUrl(cmd.url)
-        setInitialUrl('')
-        if (typeof (cmd as { page?: number }).page === 'number' && (cmd as { page?: number }).page! >= 1) {
-          setPdfPageReq(prev => ({ page: Math.floor((cmd as { page?: number }).page!), seq: (prev?.seq ?? 0) + 1 }))
-        } else {
-          setPdfPageReq(null)
-        }
-        const outcome = new Promise<{ ok: boolean; error?: string }>((resolve) => {
-          const timer = setTimeout(() => resolve({ ok: false, error: '页面加载超时' }), 25000)
-          pendingNavRef.current = { resolve, timer, url: cmd.url }
-        })
-        const r = await outcome
-        return {
-          ok: r.ok,
-          url: cmd.url,
-          title: r.ok ? (titleRef.current || cmd.title || '') : undefined,
-          ...(r.error ? { error: r.error } : {})
-        }
-      }
-      setPdfUrl(null)
-      const wv = webviewRef.current
-      const outcome = new Promise<{ ok: boolean; error?: string }>((resolve) => {
-        const timer = setTimeout(() => resolve({ ok: false, error: '页面加载超时' }), 25000)
-        pendingNavRef.current = { resolve, timer, url: cmd.url }
-      })
-      // webview 已挂载时改 src 不会重新导航，必须显式 loadURL；未挂载（首次/面板刚隐藏过）
-      // 则由 setInitialUrl 挂载并带上 src。loadURL 的 Promise 在页面加载完成时 resolve，
-      // 与 did-stop-loading 双通道互补（settleNav 幂等，先到的那个生效）。
-      if (wv) {
-        wv.loadURL(cmd.url)
-          .then(() => settleNav({ ok: true }))
-          .catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : ''
-            // 重定向会让 loadURL 以 ERR_ABORTED 拒绝，但页面仍在继续加载，
-            // 此时不能报失败，交给 did-stop-loading / did-fail-load / 超时收尾
-            if (/abort/i.test(msg)) return
-            settleNav({ ok: false, error: msg || '页面加载失败' })
-          })
-      } else {
-        setInitialUrl(cmd.url)
-      }
-      const r = await outcome
-      const loadedUrl = (() => { try { return webviewRef.current?.getURL() || cmd.url } catch { return cmd.url } })()
-      return {
-        ok: r.ok,
-        url: loadedUrl,
-        title: r.ok ? (titleRef.current || cmd.title || '') : undefined,
-        ...(r.error ? { error: r.error } : {})
-      }
-    })
-    return () => {
-      off()
-      // 导航进行中面板被卸载（切面板 / 关面板）：清掉 25s 兜底定时器，并让等待中的
-      // 工具调用立刻拿到结果——否则它要白等满 25s 才收到「页面加载超时」。
-      const p = pendingNavRef.current
-      if (p) {
-        clearTimeout(p.timer)
-        pendingNavRef.current = null
-        p.resolve({ ok: false, error: '浏览器面板已关闭' })
-      }
-    }
-  }, [])
-
-  // 注释模式开关：通知 webview 内的注释工具（preload 会回传状态）
-  // 开启前先清掉页内遗留注释，保证这次选中的元素是唯一待发送的一条
-  const toggleAnnotate = useCallback(() => {
-    if (!readyRef.current) return
-    const next = !annotateActive
-    const js = next
-      ? 'window.__agentAnnotate && (window.__agentAnnotate.clear(), window.__agentAnnotate.toggle())'
-      : 'window.__agentAnnotate && window.__agentAnnotate.toggle()'
-    execPage(js)
-    setAnnotateActive(next)
-  }, [annotateActive, execPage])
-
-  // 轮询取回注释工具状态（active + 注释列表）。为什么必须轮询：
-  // ① 注入脚本在 guest 页面上下文，webview 不能挂 preload（只接受 file: 协议，dev 的
-  //    http 页面加载不了），页面侧没有 IPC 通道能推给宿主；
-  // ② 页面内还有 Ctrl+Shift+F 可以自行开关注释，宿主不轮询就永远不知道。
-  // 注释模式下（active）把间隔收紧到 250ms：页面里点「发送给 Agent」后要尽快把新注释
-  // 取回并直接发出，不再经右下角列表面板。
-  useEffect(() => {
-    if (!initialUrl || !visible) return
-    const wv = webviewRef.current
+    if (!hasWebview) return
+    const wv = wvRef.current
     if (!wv) return
+    const id = tab.id
+
+    const onDomReady = () => {
+      readyRef.current = true
+      onDomReadyRef.current(id, wv)
+      try { wv.setZoomFactor(tabRef.current.zoom) } catch {}
+      // 注入注释工具脚本（页面每次加载后重新注入；脚本自带防重复保护），并把当前主题同步给页面内弹窗
+      wv.executeJavaScript(AGENT_ANNOTATE_SCRIPT)
+        .then(() => wv.executeJavaScript(`window.__agentAnnotate && window.__agentAnnotate.setTheme(${JSON.stringify(themeRef.current)})`))
+        .catch(() => {})
+    }
+    const onStartLoad = () => {
+      readyRef.current = false
+      onUpdateRef.current(id, { loading: true, error: null, annotateActive: false, annotations: [] })
+    }
+    const onStopLoad = () => {
+      let back = false
+      let fwd = false
+      try { back = wv.canGoBack(); fwd = wv.canGoForward() } catch {}
+      onUpdateRef.current(id, { loading: false, canGoBack: back, canGoForward: fwd })
+      // browser_show 回执：加载完成
+      onNavSettledRef.current(id, { ok: true })
+    }
+    const onNavigate = (e: any) => {
+      let back = false
+      let fwd = false
+      try { back = wv.canGoBack(); fwd = wv.canGoForward() } catch {}
+      onUpdateRef.current(id, { inputUrl: e.url, canGoBack: back, canGoForward: fwd })
+    }
+    const onTitleUpdate = (e: any) => {
+      onUpdateRef.current(id, { title: e.title || '' })
+    }
+    const onFailLoad = (e: any) => {
+      // 忽略 aborted（用户取消）和子框架错误
+      if (e.errorCode === -3 || e.isMainFrame === false) return
+      const msg = e.errorDescription ? `页面加载失败：${e.errorDescription}` : `页面加载失败（错误码 ${e.errorCode}）`
+      onUpdateRef.current(id, { error: `加载失败: ${e.errorDescription || e.errorCode}`, loading: false })
+      // browser_show 回执：加载失败（不伪装成功）
+      onNavSettledRef.current(id, { ok: false, error: msg })
+    }
+    // 拦截新窗口：在面板内新建标签打开（PDF 由原生 PDF 查看器处理）
+    const onNewWindow = (e: any) => {
+      e.preventDefault()
+      const targetUrl = e.url
+      if (!targetUrl) return
+      onNewWindowRef.current(targetUrl)
+    }
+    const onCrashed = () => onUpdateRef.current(id, { crashed: true, loading: false })
+    const onUnresponsive = () => onUpdateRef.current(id, { unresponsive: true })
+    const onResponsive = () => onUpdateRef.current(id, { unresponsive: false })
+    const onProcessGone = () => onUpdateRef.current(id, { crashed: true, loading: false })
+
+    wv.addEventListener('dom-ready', onDomReady)
+    wv.addEventListener('did-start-loading', onStartLoad)
+    wv.addEventListener('did-stop-loading', onStopLoad)
+    wv.addEventListener('did-navigate', onNavigate)
+    wv.addEventListener('did-navigate-in-page', onNavigate)
+    wv.addEventListener('page-title-updated', onTitleUpdate)
+    wv.addEventListener('did-fail-load', onFailLoad)
+    wv.addEventListener('new-window', onNewWindow)
+    wv.addEventListener('crashed', onCrashed)
+    wv.addEventListener('unresponsive', onUnresponsive)
+    wv.addEventListener('responsive', onResponsive)
+    wv.addEventListener('render-process-gone', onProcessGone)
+
+    // 事件可能在页面已加载完之后才绑上（本地预览文件秒开），这时不会再有
+    // did-stop-loading：URL 已停在目标页且不在加载中就补一次回执。
+    try {
+      if (!wv.isLoading && wv.getURL()) onNavSettledRef.current(id, { ok: true })
+    } catch { /* getURL 在个别时机不可用，交给超时兜底 */ }
+
+    return () => {
+      readyRef.current = false
+      wv.removeEventListener('dom-ready', onDomReady)
+      wv.removeEventListener('did-start-loading', onStartLoad)
+      wv.removeEventListener('did-stop-loading', onStopLoad)
+      wv.removeEventListener('did-navigate', onNavigate)
+      wv.removeEventListener('did-navigate-in-page', onNavigate)
+      wv.removeEventListener('page-title-updated', onTitleUpdate)
+      wv.removeEventListener('did-fail-load', onFailLoad)
+      wv.removeEventListener('new-window', onNewWindow)
+      wv.removeEventListener('crashed', onCrashed)
+      wv.removeEventListener('unresponsive', onUnresponsive)
+      wv.removeEventListener('responsive', onResponsive)
+      wv.removeEventListener('render-process-gone', onProcessGone)
+    }
+  }, [tab.id, hasWebview])
+
+  // 注释模式状态轮询（仅当前激活标签）：active 时收紧到 250ms 以便选区/注释尽快回传
+  useEffect(() => {
+    if (!active || !visible || !tab.url) return
+    const wv = wvRef.current
+    if (!wv) return
+    const id = tab.id
     let stopped = false
     let activeNow = false
     let autoSent = false
@@ -280,12 +355,12 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
         if (act && act.text && !stopped) {
           const text = formatSelectionText(act)
           const label = `网页选区 · ${String(act.text).replace(/\s+/g, ' ').slice(0, 14)}`
-          if (act.type === 'send') sendRef.current?.(text, label)
-          else if (act.type === 'quote') quoteRef.current?.(text, label)
+          if (act.type === 'send') onSendRef.current(text, label)
+          else if (act.type === 'quote') onQuoteRef.current(text, label)
         }
         if (snap && !stopped) {
           activeNow = !!snap.active
-          setAnnotateActive(prev => prev === activeNow ? prev : activeNow)
+          onUpdateRef.current(id, t => (t.annotateActive === activeNow ? {} : { annotateActive: activeNow }))
           const next: UiAnnotation[] = snap.annotations || []
           // 新注释出现：直接发送给 Agent（一步到位），并清空页内注释与角标
           if (activeNow && next.length > 0 && !autoSent) {
@@ -294,13 +369,14 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
             const label = next.length === 1
               ? `UI 注释 · ${(first.note || first.elements[0]?.selector || '元素').slice(0, 16)}`
               : `UI 注释 · ${next.length} 条`
-            sendRef.current?.(formatAnnotations(next), label)
-            setAnnotations([])
+            onSendRef.current(formatAnnotations(next), label)
+            onUpdateRef.current(id, { annotations: [] })
             execPage('window.__agentAnnotate && window.__agentAnnotate.clear()')
           } else if (!autoSent) {
-            setAnnotations(prev => {
-              if (prev.length === next.length && prev.every((a, i) => a.id === next[i].id && a.note === next[i].note && a.kind === next[i].kind)) return prev
-              return next
+            onUpdateRef.current(id, t => {
+              const prev = t.annotations
+              if (prev.length === next.length && prev.every((a, i) => a.id === next[i].id && a.note === next[i].note && a.kind === next[i].kind)) return {}
+              return { annotations: next }
             })
           }
           if (next.length === 0) autoSent = false
@@ -310,207 +386,218 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
     }
     void tick()
     return () => { stopped = true; if (timer) clearTimeout(timer) }
-  }, [initialUrl, visible, execPage])
+  }, [active, visible, tab.url, tab.id, execPage])
 
-  // webview dom-ready 后绑定事件
+  // 主题切换：同步给页面内注释弹窗（webview 未就绪时跳过，dom-ready 时会补同步）
   useEffect(() => {
-    if (!initialUrl) return
-    const wv = webviewRef.current
-    if (!wv) return
-
-    const onDomReady = () => {
-      readyRef.current = true
-      // 上报 guest id：主进程 browser_screenshot 据此定位当前预览页（id 由主进程注册表校验）
-      try { window.api.piAgent.browserSetGuest(wv.getWebContentsId()) } catch { /* 早期 webview 可能取不到 */ }
-      // 设置缩放（从 ref 读取最新值，避免将 zoom 加入 effect 依赖导致所有监听重绑）
-      try { wv.setZoomFactor(zoomRef.current) } catch {}
-      // 注入注释工具脚本（页面每次加载后重新注入；脚本自带防重复保护），并把当前主题同步给页面内弹窗
-      wv.executeJavaScript(AGENT_ANNOTATE_SCRIPT)
-        .then(() => wv.executeJavaScript(`window.__agentAnnotate && window.__agentAnnotate.setTheme(${JSON.stringify(themeRef.current)})`))
-        .catch(() => {})
-    }
-    const onStartLoad = () => { readyRef.current = false; setLoading(true); setError(null); setAnnotateActive(false); setAnnotations([]) }
-    const onStopLoad = () => {
-      setLoading(false)
-      try {
-        setCanGoBack(wv.canGoBack())
-        setCanGoForward(wv.canGoForward())
-      } catch {}
-      // browser_show 回执：加载完成
-      settleNav({ ok: true })
-    }
-    const onNavigate = (e: any) => {
-      setInputUrl(e.url)
-      // SPA 页内跳转（did-navigate-in-page）不触发加载事件，仅靠 did-stop-loading
-      // 更新会让后退/前进按钮状态滞后（有历史可退但按钮灰着），这里同步刷新。
-      try {
-        setCanGoBack(wv.canGoBack())
-        setCanGoForward(wv.canGoForward())
-      } catch {}
-    }
-    const onTitleUpdate = (e: any) => {
-      setTitle(e.title || '')
-      titleRef.current = e.title || ''
-    }
-    const onFailLoad = (e: any) => {
-      // 忽略 aborted（用户取消）和子框架错误
-      if (e.errorCode === -3 || e.isMainFrame === false) return
-      setError(`加载失败: ${e.errorDescription || e.errorCode}`)
-      setLoading(false)
-      // browser_show 回执：加载失败（不伪装成功）
-      settleNav({ ok: false, error: e.errorDescription ? `页面加载失败：${e.errorDescription}` : `页面加载失败（错误码 ${e.errorCode}）` })
-    }
-    // PDF 链接同步判定（.pdf 后缀或 /pdf/ 路径，如 arXiv）：命中则转内置 PDF 查看器
-    const syncPdfHeuristic = (u: string): boolean => {
-      if (isPdfUrl(u)) return true
-      try {
-        const path = new URL(u).pathname
-        return /\/pdf\//i.test(path) || /\/pdf$/i.test(path)
-      } catch { return false }
-    }
-    const openPdfViewer = (u: string): void => {
-      setInputUrl(u)
-      setError(null)
-      setPdfUrl(u)
-      setInitialUrl('')
-    }
-    // 页面内点击链接要跳到 PDF：拦下 webview 原生导航，改走 PDF 查看器
-    const onWillNavigate = (e: any) => {
-      const u = e.url
-      if (!u || u === 'about:blank') return
-      if (syncPdfHeuristic(u)) { e.preventDefault(); openPdfViewer(u) }
-    }
-    // 拦截新窗口：在当前 webview 中打开（PDF 则走查看器）
-    const onNewWindow = (e: any) => {
-      e.preventDefault()
-      const targetUrl = e.url
-      if (!targetUrl) return
-      if (syncPdfHeuristic(targetUrl)) { openPdfViewer(targetUrl); return }
-      wv.loadURL(targetUrl).catch(() => {})
-    }
-    // 渲染进程崩溃恢复
-    const onCrashed = () => {
-      setCrashed(true)
-      setLoading(false)
-    }
-    // 页面无响应提示
-    const onUnresponsive = () => setUnresponsive(true)
-    const onResponsive = () => setUnresponsive(false)
-    // 渲染进程异常退出
-    const onProcessGone = () => {
-      setCrashed(true)
-      setLoading(false)
-    }
-
-    wv.addEventListener('dom-ready', onDomReady)
-    wv.addEventListener('did-start-loading', onStartLoad)
-    wv.addEventListener('did-stop-loading', onStopLoad)
-    wv.addEventListener('did-navigate', onNavigate)
-    wv.addEventListener('did-navigate-in-page', onNavigate)
-    wv.addEventListener('page-title-updated', onTitleUpdate)
-    wv.addEventListener('did-fail-load', onFailLoad)
-    wv.addEventListener('new-window', onNewWindow)
-    wv.addEventListener('will-navigate', onWillNavigate)
-    wv.addEventListener('crashed', onCrashed)
-    wv.addEventListener('unresponsive', onUnresponsive)
-    wv.addEventListener('responsive', onResponsive)
-    wv.addEventListener('render-process-gone', onProcessGone)
-
-    // 事件可能在页面已加载完之后才绑上（本地预览文件秒开），这时不会再有
-    // did-stop-loading：URL 已停在目标页且不在加载中就补一次回执。
-    try {
-      const pending = pendingNavRef.current
-      if (pending && !wv.isLoading && wv.getURL() === pending.url) settleNav({ ok: true })
-    } catch { /* getURL 在个别时机不可用，交给超时兜底 */ }
-
-    return () => {
-      readyRef.current = false
-      // webview 即将卸载：清掉主进程记录的活跃 guest，避免截到已销毁页面
-      window.api.piAgent.browserSetGuest(null).catch(() => {})
-      wv.removeEventListener('dom-ready', onDomReady)
-      wv.removeEventListener('did-start-loading', onStartLoad)
-      wv.removeEventListener('did-stop-loading', onStopLoad)
-      wv.removeEventListener('did-navigate', onNavigate)
-      wv.removeEventListener('did-navigate-in-page', onNavigate)
-      wv.removeEventListener('page-title-updated', onTitleUpdate)
-      wv.removeEventListener('did-fail-load', onFailLoad)
-      wv.removeEventListener('new-window', onNewWindow)
-    wv.removeEventListener('will-navigate', onWillNavigate)
-      wv.removeEventListener('crashed', onCrashed)
-      wv.removeEventListener('unresponsive', onUnresponsive)
-      wv.removeEventListener('responsive', onResponsive)
-      wv.removeEventListener('render-process-gone', onProcessGone)
-    }
-  // 隐藏时卸载 webview（销毁 guest 渲染进程），可见时重新挂载 → 事件需随 visible 重绑
-  }, [initialUrl, visible, settleNav])
-
-  // 应用主题切换时，把新主题同步给页面内的注释弹窗（webview 未就绪时跳过，dom-ready 时会补同步）
-  useEffect(() => {
+    if (!visible || !tab.url) return
     execPage(`window.__agentAnnotate && window.__agentAnnotate.setTheme(${JSON.stringify(theme)})`)
-  }, [theme, initialUrl, visible, execPage])
+  }, [theme, visible, tab.url, execPage])
 
-  // 隐藏时暂停 webview 后台活动，可见时恢复
+  // 缩放跟随标签状态
   useEffect(() => {
-    const wv = webviewRef.current
-    if (!wv || !initialUrl) return
-    try {
-      if (!visible) {
-        wv.setAudioMuted(true)
+    const wv = wvRef.current
+    if (!wv || !visible || !tab.url) return
+    try { wv.setZoomFactor(tab.zoom) } catch {}
+  }, [tab.zoom, visible, tab.url])
+
+  // 非激活标签静音，避免后台标签页出声
+  useEffect(() => {
+    const wv = wvRef.current
+    if (!wv || !visible || !tab.url) return
+    try { wv.setAudioMuted(!active) } catch {}
+  }, [active, visible, tab.url])
+
+  if (!visible || !tab.url) return null
+
+  return (
+    <webview
+      ref={setWvRef}
+      className="agent-browser-webview"
+      style={{ display: active ? 'flex' : 'none' }}
+      src={tab.url}
+      partition="persist:agent-browser"
+      /* @ts-ignore */
+      allowpopups="true"
+      /* @ts-ignore */
+      plugins="true"
+    />
+  )
+}
+
+export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToInput }: { visible?: boolean; onSendToAgent?: (text: string, label?: string) => void; onQuoteToInput?: (text: string, label?: string) => void }) {
+  // 原生 title 换自定义气泡（与导航栏同款，见 useBubbleTip；return 里放一次 {tipNode}）
+  const { tipHandlers: tip, tipNode, showTip, hideTip } = useBubbleTip()
+  const theme = useThemeStore(s => s.theme)
+  const sendRef = useRef(onSendToAgent)
+  sendRef.current = onSendToAgent
+  const quoteRef = useRef(onQuoteToInput)
+  quoteRef.current = onQuoteToInput
+
+  const [tabs, setTabs] = useState<BrowserTab[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
+  // 没有任何标签时地址栏的临时输入
+  const [draftInput, setDraftInput] = useState('')
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
+  const activeIdRef = useRef(activeId)
+  activeIdRef.current = activeId
+  const draftInputRef = useRef(draftInput)
+  draftInputRef.current = draftInput
+
+  const webviewsRef = useRef(new Map<string, WebviewElement>())
+  // 按标签记录等待中的 browser_show 回执（超时兜底，避免工具永久挂起）
+  const pendingNavRef = useRef(new Map<string, { resolve: (r: NavResult) => void; timer: ReturnType<typeof setTimeout>; url: string }>())
+  const inputRef = useRef<HTMLInputElement>(null)
+  // 元素选择按钮的动态指针图标：悬停时播放点击动画
+  const annotateIconRef = useRef<MousePointerClickIconHandle>(null)
+
+  const activeTab = tabs.find(t => t.id === activeId) ?? null
+
+  const updateTab = useCallback((id: string, patch: Partial<BrowserTab> | ((t: BrowserTab) => Partial<BrowserTab>)) => {
+    setTabs(prev => prev.map(t => {
+      if (t.id !== id) return t
+      const p = typeof patch === 'function' ? patch(t) : patch
+      return Object.keys(p).length ? { ...t, ...p } : t
+    }))
+  }, [])
+
+  const registerWebview = useCallback((id: string, el: WebviewElement | null) => {
+    if (el) webviewsRef.current.set(id, el)
+    else webviewsRef.current.delete(id)
+  }, [])
+
+  const settleNav = useCallback((tabId: string, r: NavResult) => {
+    const p = pendingNavRef.current.get(tabId)
+    if (!p) return
+    pendingNavRef.current.delete(tabId)
+    clearTimeout(p.timer)
+    p.resolve(r)
+  }, [])
+
+  const findTabByUrl = useCallback((u: string): BrowserTab | undefined => {
+    const key = normalizeForMatch(u)
+    return tabsRef.current.find(t => {
+      const cur = t.inputUrl || t.url
+      return !!cur && normalizeForMatch(cur) === key
+    })
+  }, [])
+
+  const addTab = useCallback((tab: BrowserTab) => {
+    setTabs(prev => {
+      const next = [...prev, tab]
+      return next.length > MAX_TABS ? next.slice(next.length - MAX_TABS) : next
+    })
+    setActiveId(tab.id)
+  }, [])
+
+  // 页面内新窗口链接（target=_blank 等）：同 URL 激活已有标签，否则新建标签
+  const openUrlInNewTab = useCallback((url: string) => {
+    const existing = findTabByUrl(url)
+    if (existing) {
+      setActiveId(existing.id)
+      const wv = webviewsRef.current.get(existing.id)
+      if (wv) {
+        updateTab(existing.id, { inputUrl: url, error: null })
+        wv.loadURL(url).catch(() => {})
       } else {
-        wv.setAudioMuted(false)
+        updateTab(existing.id, { url, inputUrl: url, error: null })
       }
-    } catch {}
-  }, [visible, initialUrl])
-
-  // webview 卸载导致导航历史（guest 会话内）丢失：重置前进/后退按钮，
-  // 避免切回后按钮显示可导航但实际历史已空
-  useEffect(() => {
-    if (!visible) {
-      setCanGoBack(false)
-      setCanGoForward(false)
-    }
-  }, [visible])
-
-  // PDF 视图激活时把它的窗口矩形上报主进程，供 browser_screenshot 截主窗口后裁剪
-  useEffect(() => {
-    const el = pdfHostRef.current
-    if (!pdfUrl || !visible || !el) {
-      void window.api.piAgent.browserSetPdfView(false).catch(() => {})
       return
     }
-    const report = () => {
-      const r = el.getBoundingClientRect()
-      if (r.width > 0 && r.height > 0) {
-        void window.api.piAgent.browserSetPdfView(true, { x: r.left, y: r.top, w: r.width, h: r.height }).catch(() => {})
+    addTab(createTab(url))
+  }, [findTabByUrl, addTab, updateTab])
+
+  const handleTabDomReady = useCallback((id: string, wv: WebviewElement) => {
+    if (id !== activeIdRef.current) return
+    try { void window.api.piAgent.browserSetGuest(wv.getWebContentsId()) } catch { /* 早期 webview 可能取不到 */ }
+  }, [])
+
+  // ── Agent browser_show：受控导航（不同 URL 新开标签，同 URL 激活已有标签并刷新）──
+  useEffect(() => {
+    const off = registerBrowserNavigator(async (cmd) => {
+      // PDF 交给 webview 的 Chromium 原生 PDF 查看器显示；page 参数转成 #page=N 跳转
+      const targetUrl = withPdfPage(cmd.url, (cmd as { page?: number }).page)
+      const existing = findTabByUrl(targetUrl)
+      let tabId: string
+      if (existing) {
+        tabId = existing.id
+        setActiveId(tabId)
+        const wv = webviewsRef.current.get(tabId)
+        updateTab(tabId, {
+          // webview 已挂载时用 loadURL 刷新；未挂载（面板隐藏/刚建）则更新 src 以便挂载时加载
+          ...(wv ? {} : { url: targetUrl }),
+          inputUrl: targetUrl,
+          error: null,
+          crashed: false,
+          unresponsive: false,
+          loading: true,
+        })
+      } else {
+        const tab = createTab(targetUrl, cmd.title || '')
+        tabId = tab.id
+        addTab(tab)
       }
-    }
-    report()
-    const ro = new ResizeObserver(report)
-    ro.observe(el)
-    window.addEventListener('resize', report)
+      const outcome = new Promise<NavResult>((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, error: '页面加载超时' }), 25000)
+        pendingNavRef.current.set(tabId, { resolve, timer, url: targetUrl })
+      })
+      const wv = webviewsRef.current.get(tabId)
+      if (wv) {
+        wv.loadURL(targetUrl)
+          .then(() => settleNav(tabId, { ok: true }))
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : ''
+            // 重定向会让 loadURL 以 ERR_ABORTED 拒绝，但页面仍在继续加载，
+            // 此时不能报失败，交给 did-stop-loading / did-fail-load / 超时收尾
+            if (/abort/i.test(msg)) return
+            settleNav(tabId, { ok: false, error: msg || '页面加载失败' })
+          })
+      }
+      const r = await outcome
+      const cur = tabsRef.current.find(t => t.id === tabId)
+      const loadedUrl = (() => { try { return webviewsRef.current.get(tabId)?.getURL() || targetUrl } catch { return targetUrl } })()
+      return {
+        ok: r.ok,
+        url: loadedUrl,
+        title: r.ok ? (cur?.title || cmd.title || '') : undefined,
+        ...(r.error ? { error: r.error } : {}),
+      }
+    })
     return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', report)
-      void window.api.piAgent.browserSetPdfView(false).catch(() => {})
-    }
-  }, [pdfUrl, visible])
-
-  // 崩溃后重新加载
-  const handleRecover = useCallback(() => {
-    setCrashed(false)
-    setUnresponsive(false)
-    setError(null)
-    const wv = webviewRef.current
-    if (wv) {
-      try { wv.reload() } catch {
-        // 如果 reload 失败，重新加载 URL
-        try { wv.loadURL(inputUrl || initialUrl) } catch {}
+      off()
+      // 组件卸载时让等待中的工具调用立刻拿到结果，而不是白等满 25s
+      for (const p of pendingNavRef.current.values()) {
+        clearTimeout(p.timer)
+        p.resolve({ ok: false, error: '浏览器面板已关闭' })
       }
+      pendingNavRef.current.clear()
     }
-  }, [inputUrl, initialUrl])
+  }, [findTabByUrl, updateTab, addTab, settleNav])
 
-  const navigate = useCallback(async (targetUrl?: string) => {
-    let final = (targetUrl ?? inputUrl).trim()
+  // 面板隐藏时卸载所有 webview（销毁 guest）；可见时把活跃标签的 guest 上报给主进程（供截图定位）
+  useEffect(() => {
+    if (!visible) {
+      void window.api.piAgent.browserSetGuest(null).catch(() => {})
+      setTabs(prev => prev.map(t => (t.canGoBack || t.canGoForward || t.loading) ? { ...t, canGoBack: false, canGoForward: false, loading: false } : t))
+      return
+    }
+    const id = activeId
+    const wv = id ? webviewsRef.current.get(id) : null
+    if (wv) {
+      try { void window.api.piAgent.browserSetGuest(wv.getWebContentsId()) } catch { /* 未就绪时由 dom-ready 补报 */ }
+    }
+  }, [visible, activeId, tabs.length])
+
+  // 地址栏输入
+  const handleInputChange = (v: string) => {
+    if (activeTab) updateTab(activeTab.id, { inputUrl: v })
+    else setDraftInput(v)
+  }
+
+  const navigate = useCallback((targetUrl?: string) => {
+    const curTab = tabsRef.current.find(t => t.id === activeIdRef.current) ?? null
+    let final = (targetUrl ?? curTab?.inputUrl ?? draftInputRef.current).trim()
     if (!final) return
     if (!/^https?:\/\//i.test(final)) {
       if (/^[a-z0-9][-a-z0-9]*\.[a-z]{2,}/i.test(final)) {
@@ -519,46 +606,119 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
         final = `https://www.google.com/search?q=${encodeURIComponent(final)}`
       }
     }
-    setInputUrl(final)
-    setError(null)
-    if (await detectPdfUrl(final)) {
-      setPdfUrl(final)
-      setInitialUrl('')
+    setDraftInput('')
+    if (!curTab) {
+      addTab(createTab(final))
       return
     }
-    setPdfUrl(null)
-    const wv = webviewRef.current
+    updateTab(curTab.id, { inputUrl: final, error: null, crashed: false, unresponsive: false })
+    const wv = webviewsRef.current.get(curTab.id)
     if (wv) {
       wv.loadURL(final).catch(() => { /* 忽略重定向引起的 ERR_ABORTED */ })
     } else {
-      setInitialUrl(final)
+      updateTab(curTab.id, { url: final })
     }
-  }, [inputUrl])
+  }, [addTab, updateTab])
 
-  const goBack = useCallback(() => { webviewRef.current?.goBack() }, [])
-  const goForward = useCallback(() => { webviewRef.current?.goForward() }, [])
-  const reload = useCallback(() => { webviewRef.current?.reload() }, [])
-  const stop = useCallback(() => { webviewRef.current?.stop() }, [])
+  const closeTab = useCallback((id: string) => {
+    const cur = tabsRef.current
+    const idx = cur.findIndex(t => t.id === id)
+    if (idx < 0) return
+    const next = cur.filter(t => t.id !== id)
+    setTabs(next)
+    if (activeIdRef.current === id) {
+      setActiveId(next[Math.min(idx, next.length - 1)]?.id ?? null)
+    }
+  }, [])
+
+  const openNewTab = useCallback(() => {
+    addTab(createTab())
+    setTimeout(() => inputRef.current?.focus(), 30)
+  }, [addTab])
+
+  const goBack = useCallback(() => {
+    const id = activeIdRef.current
+    if (id) webviewsRef.current.get(id)?.goBack()
+  }, [])
+  const goForward = useCallback(() => {
+    const id = activeIdRef.current
+    if (id) webviewsRef.current.get(id)?.goForward()
+  }, [])
+  const reload = useCallback(() => {
+    const id = activeIdRef.current
+    if (id) webviewsRef.current.get(id)?.reload()
+  }, [])
+  const stop = useCallback(() => {
+    const id = activeIdRef.current
+    if (id) webviewsRef.current.get(id)?.stop()
+  }, [])
+
+  const goHome = useCallback(() => {
+    const id = activeIdRef.current
+    if (!id) return
+    const wv = webviewsRef.current.get(id)
+    try { wv?.stop() } catch {}
+    updateTab(id, {
+      url: '', inputUrl: '', title: '', loading: false, canGoBack: false, canGoForward: false,
+      error: null, crashed: false, unresponsive: false, annotateActive: false, annotations: [],
+    })
+  }, [updateTab])
+
   const openExternal = useCallback(() => {
-    const wv = webviewRef.current
-    const currentUrl = wv ? wv.getURL() : inputUrl
+    const id = activeIdRef.current
+    const wv = id ? webviewsRef.current.get(id) : null
+    const tab = tabsRef.current.find(t => t.id === id)
+    const currentUrl = (() => { try { return wv?.getURL() || tab?.inputUrl || '' } catch { return tab?.inputUrl || '' } })()
     if (currentUrl) window.open(currentUrl, '_blank')
-  }, [inputUrl])
+  }, [])
 
   const handleZoom = useCallback((dir: 1 | -1) => {
-    setZoom(prev => {
-      const next = Math.max(0.5, Math.min(2, prev + dir * 0.1))
-      try { webviewRef.current?.setZoomFactor(next) } catch {}
-      return next
-    })
-  }, [])
+    const id = activeIdRef.current
+    if (!id) return
+    const tab = tabsRef.current.find(t => t.id === id)
+    if (!tab) return
+    const next = Math.max(0.5, Math.min(2, Math.round((tab.zoom + dir * 0.1) * 10) / 10))
+    updateTab(id, { zoom: next })
+    try { webviewsRef.current.get(id)?.setZoomFactor(next) } catch {}
+  }, [updateTab])
+
+  // 注释模式开关：通知当前激活标签的 webview 内注释工具
+  const toggleAnnotate = useCallback(() => {
+    const id = activeIdRef.current
+    if (!id) return
+    const wv = webviewsRef.current.get(id)
+    const tab = tabsRef.current.find(t => t.id === id)
+    if (!wv || !tab) return
+    const next = !tab.annotateActive
+    const js = next
+      ? 'window.__agentAnnotate && (window.__agentAnnotate.clear(), window.__agentAnnotate.toggle())'
+      : 'window.__agentAnnotate && window.__agentAnnotate.toggle()'
+    try { void wv.executeJavaScript(js).catch(() => {}) } catch {}
+    updateTab(id, { annotateActive: next })
+  }, [updateTab])
+
+  // 崩溃后重新加载
+  const handleRecover = useCallback(() => {
+    const id = activeIdRef.current
+    if (!id) return
+    const tab = tabsRef.current.find(t => t.id === id)
+    updateTab(id, { crashed: false, unresponsive: false, error: null })
+    const wv = webviewsRef.current.get(id)
+    if (wv) {
+      try { wv.reload() } catch {
+        try { if (tab) wv.loadURL(tab.inputUrl || tab.url) } catch {}
+      }
+    }
+  }, [updateTab])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault()
       navigate()
-      // 导航后将焦点转移到 webview
-      setTimeout(() => webviewRef.current?.focus(), 50)
+      setTimeout(() => {
+        const id = activeIdRef.current
+        if (id) webviewsRef.current.get(id)?.focus()
+      }, 50)
     }
   }, [navigate])
 
@@ -577,20 +737,26 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
     return () => window.removeEventListener('keydown', onGlobalKey)
   }, [visible])
 
+  const inputValue = activeTab ? activeTab.inputUrl : draftInput
+  const zoom = activeTab?.zoom ?? 1
+  const loading = activeTab?.loading ?? false
+  const annotateActive = activeTab?.annotateActive ?? false
+  const annotations = activeTab?.annotations ?? []
+
   return (
     <div className="agent-browser">
       {tipNode}
       <div className="agent-browser-toolbar">
-        <button className="agent-browser-nav-btn" onClick={goBack} disabled={!canGoBack || !!pdfUrl}>
+        <button className="agent-browser-nav-btn" onClick={goBack} disabled={!activeTab?.canGoBack}>
           <ArrowLeftIcon size={14} />
         </button>
-        <button className="agent-browser-nav-btn" onClick={goForward} disabled={!canGoForward || !!pdfUrl}>
+        <button className="agent-browser-nav-btn" onClick={goForward} disabled={!activeTab?.canGoForward}>
           <ArrowRightIcon size={14} />
         </button>
-        <button className="agent-browser-nav-btn" onClick={() => { if (pdfUrl) { setPdfReloadKey(k => k + 1); return } loading ? stop() : reload() }} aria-label={loading ? '停止加载' : '重新加载'} {...tip(loading ? '停止加载' : '重新加载')}>
+        <button className="agent-browser-nav-btn" onClick={() => { loading ? stop() : reload() }} disabled={!activeTab?.url} aria-label={loading ? '停止加载' : '重新加载'} {...tip(loading ? '停止加载' : '重新加载')}>
           {loading ? <XIcon size={14} /> : <RefreshCwIcon size={14} />}
         </button>
-        <button className="agent-browser-nav-btn" onClick={() => { try { webviewRef.current?.stop() } catch {} setPdfUrl(null); setInitialUrl(''); setInputUrl(''); setTitle(''); setError(null); setCanGoBack(false); setCanGoForward(false) }}>
+        <button className="agent-browser-nav-btn" onClick={goHome} disabled={!activeTab}>
           <HouseIcon size={14} />
         </button>
         <div className="agent-browser-urlbar">
@@ -598,8 +764,8 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
           <input
             ref={inputRef}
             className="agent-browser-urlbar-input"
-            value={inputUrl}
-            onChange={(e) => setInputUrl(e.target.value)}
+            value={inputValue}
+            onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={handleKeyDown}
             onFocus={(e) => e.target.select()}
             placeholder="输入网址或搜索..."
@@ -611,6 +777,7 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
           <button
             className={`agent-browser-nav-btn${annotateActive ? ' agent-browser-nav-btn--active' : ''}`}
             onClick={toggleAnnotate}
+            disabled={!activeTab?.url}
             onMouseEnter={(e) => { annotateIconRef.current?.startAnimation?.(); showTip('元素选择器：点选页面元素添加注释', e.currentTarget) }}
             onMouseLeave={() => { annotateIconRef.current?.stopAnimation?.(); hideTip() }}
             aria-label="元素选择器：点选页面元素添加注释"
@@ -619,70 +786,84 @@ export default function AgentBrowser({ visible = true, onSendToAgent, onQuoteToI
             {annotations.length > 0 && <span className="agent-browser-annotate-count">{annotations.length}</span>}
           </button>
           <span style={{ display: 'inline-flex' }} {...tip('缩小')}>
-          <button className="agent-browser-nav-btn" onClick={() => handleZoom(-1)} disabled={zoom <= 0.5} aria-label="缩小">
-            <MinusIcon size={13} />
-          </button>
+            <button className="agent-browser-nav-btn" onClick={() => handleZoom(-1)} disabled={!activeTab || zoom <= 0.5} aria-label="缩小">
+              <MinusIcon size={13} />
+            </button>
           </span>
           <span style={{ display: 'inline-flex' }} {...tip('放大')}>
-          <button className="agent-browser-nav-btn" onClick={() => handleZoom(1)} disabled={zoom >= 2} aria-label="放大">
-            <PlusIcon size={13} />
-          </button>
+            <button className="agent-browser-nav-btn" onClick={() => handleZoom(1)} disabled={!activeTab || zoom >= 2} aria-label="放大">
+              <PlusIcon size={13} />
+            </button>
           </span>
-          <button className="agent-browser-nav-btn" onClick={openExternal}>
+          <button className="agent-browser-nav-btn" onClick={openExternal} disabled={!activeTab}>
             <ExternalLinkIcon size={13} />
           </button>
         </div>
       </div>
-      {title && <div className="agent-browser-title" {...tip(title)}>{title}</div>}
-      {(pdfUrl || initialUrl) ? (
-        <>
-          {error && <div className="agent-browser-error">{error}</div>}
-          {crashed && (
-            <div className="agent-browser-error" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>页面进程已崩溃</span>
-              <button className="agent-browser-nav-btn" onClick={handleRecover} style={{ width: 'auto', padding: '2px 8px', fontSize: 11 }}>
-                <RefreshCwIcon size={11} /> 恢复
-              </button>
-            </div>
-          )}
-          {unresponsive && !crashed && (
-            <div className="agent-browser-error" style={{ background: 'color-mix(in srgb, #f90 10%, transparent)', color: '#d97706' }}>
-              页面无响应，等待恢复中…
-            </div>
-          )}
-          {/* 面板隐藏时卸载 webview：销毁 guest 渲染进程，停止页面渲染/解码/动画
-              （display:none 不会暂停 webview 渲染，重型页面会持续占用 CPU/GPU）；
-              浏览器会话状态（URL/标题/缩放/注释）都在 React state，切回后重新挂载自动加载 */}
-          {visible && (pdfUrl ? (
-            <div className="agent-browser-pdf-host" ref={pdfHostRef} style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
-            <BrowserPdfView
-              key={`${pdfUrl}#${pdfReloadKey}`}
-              url={pdfUrl}
-              zoom={zoom}
-              page={pdfPageReq?.page}
-              pageSeq={pdfPageReq?.seq}
-              onSendToAgent={(text, label) => sendRef.current?.(text, label)}
-              onQuoteToInput={(text, label) => quoteRef.current?.(text, label)}
-              onLoad={(r) => {
-                if (r.ok && r.title) { titleRef.current = r.title; setTitle(r.title) }
-                settleNav(r.ok ? { ok: true, url: pdfUrl, title: r.title } : { ok: false, error: r.error || 'PDF 加载失败' })
-              }}
-            />
-            </div>
-          ) : (
-            <webview
-              ref={webviewRef as any}
-              className="agent-browser-webview"
-              src={initialUrl}
-              partition="persist:agent-browser"
-              /* @ts-ignore */
-              allowpopups="true"
-            />
-          ))}
-        </>
-      ) : (
-        <div className="agent-browser-empty">输入网址或搜索关键词后按 Enter</div>
-      )}
+      {/* 标签栏：地址栏下方，不同链接各占一个标签，点击切换；横向滚动支持多标签 */}
+      <div className="agent-browser-tabstrip">
+        {tabs.map(tab => (
+          <div
+            key={tab.id}
+            className={`agent-browser-tab${tab.id === activeId ? ' is-active' : ''}`}
+            title={tabLabel(tab)}
+            onClick={() => setActiveId(tab.id)}
+            onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(tab.id) } }}
+          >
+            <span className="agent-browser-tab-title">{tabLabel(tab)}</span>
+            {tab.loading && <span className="agent-browser-tab-loading" />}
+            <button
+              type="button"
+              className="agent-browser-tab-close"
+              onClick={(e) => { e.stopPropagation(); closeTab(tab.id) }}
+              aria-label="关闭标签页"
+            >
+              <XIcon size={10} />
+            </button>
+          </div>
+        ))}
+        <button type="button" className="agent-browser-tab-new" onClick={openNewTab} aria-label="新建标签页" {...tip('新建标签页')}>
+          <PlusIcon size={13} />
+        </button>
+      </div>
+      {activeTab?.title && <div className="agent-browser-title" {...tip(activeTab.title)}>{activeTab.title}</div>}
+      <div className="agent-browser-panes">
+        {activeTab?.error && <div className="agent-browser-error">{activeTab.error}</div>}
+        {activeTab?.crashed && (
+          <div className="agent-browser-error" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>页面进程已崩溃</span>
+            <button className="agent-browser-nav-btn" onClick={handleRecover} style={{ width: 'auto', padding: '2px 8px', fontSize: 11 }}>
+              <RefreshCwIcon size={11} /> 恢复
+            </button>
+          </div>
+        )}
+        {activeTab?.unresponsive && !activeTab.crashed && (
+          <div className="agent-browser-error" style={{ background: 'color-mix(in srgb, #f90 10%, transparent)', color: '#d97706' }}>
+            页面无响应，等待恢复中…
+          </div>
+        )}
+        {/* 面板可见时每个标签各挂一个 webview（非激活标签 display:none 保留页面/历史）；
+            面板隐藏时全部卸载，只保留标签数据，重新显示时按 URL 重新加载 */}
+        {tabs.map(tab => (
+          <BrowserTabPane
+            key={tab.id}
+            tab={tab}
+            active={tab.id === activeId}
+            visible={visible}
+            theme={theme}
+            onRegister={registerWebview}
+            onUpdate={updateTab}
+            onNavSettled={settleNav}
+            onDomReady={handleTabDomReady}
+            onNewWindow={openUrlInNewTab}
+            onSend={(text, label) => sendRef.current?.(text, label)}
+            onQuote={(text, label) => quoteRef.current?.(text, label)}
+          />
+        ))}
+        {(!activeTab || !activeTab.url) && (
+          <div className="agent-browser-empty">输入网址或搜索关键词后按 Enter</div>
+        )}
+      </div>
     </div>
   )
 }

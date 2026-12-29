@@ -125,17 +125,52 @@ function getCssVariable(name: string, fallback: string): string {
   }
 }
 
+let colorProbeCtx: CanvasRenderingContext2D | null | undefined
+
+// 把 CSS 颜色归一化为 mermaid/khroma 能解析的 rgb()/rgba()。
+// 启用界面背景图（.app.has-bg）或 Tender Silk 主题时，--surface/--bg/--text 等会被重写成
+// color-mix(...)，getComputedStyle 求值后是 color(srgb ...) 字符串，khroma 解析会抛错导致整张图降级成源码。
+function resolveCssColor(value: string, fallback: string): string {
+  const raw = (value || '').trim()
+  if (!raw) return fallback
+  // 已是 khroma 直接支持的写法，不额外处理
+  if (/^(#[0-9a-f]{3,8}|rgba?\(|hsla?\()/i.test(raw)) return raw
+  try {
+    if (colorProbeCtx === undefined) {
+      const canvas = document.createElement('canvas')
+      canvas.width = 1
+      canvas.height = 1
+      colorProbeCtx = canvas.getContext('2d', { willReadFrequently: true })
+    }
+    if (colorProbeCtx) {
+      const SENTINEL = '#010203'
+      colorProbeCtx.clearRect(0, 0, 1, 1)
+      colorProbeCtx.fillStyle = SENTINEL
+      colorProbeCtx.fillStyle = raw
+      if (colorProbeCtx.fillStyle === SENTINEL) return fallback
+      colorProbeCtx.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = colorProbeCtx.getImageData(0, 0, 1, 1).data
+      return a === 255
+        ? `rgb(${r}, ${g}, ${b})`
+        : `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`
+    }
+  } catch { /* ignore */ }
+  return fallback
+}
+
 function getThemeVariables(): Record<string, string> {
-  const surface = getCssVariable('--surface', '#ffffff')
-  const background = getCssVariable('--bg', '#f5f5f5')
-  const border = getCssVariable('--border', '#d1d5db')
+  const cssColor = (name: string, fallback: string) =>
+    resolveCssColor(getCssVariable(name, fallback), fallback)
+  const surface = cssColor('--surface', '#ffffff')
+  const background = cssColor('--bg', '#f5f5f5')
+  const border = cssColor('--border', '#d1d5db')
   // 深色下 --border-strong 与卡面只差约 15 个亮度单位，节点框会糊在底上；改用更亮的次级文字色
   const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('theme-dark')
   const strongBorder = isDark
-    ? getCssVariable('--text-secondary', '#9298a2')
-    : getCssVariable('--border-strong', '#9ca3af')
-  const text = getCssVariable('--text', '#111827')
-  const mutedText = getCssVariable('--text-muted', '#6b7280')
+    ? cssColor('--text-secondary', '#9298a2')
+    : cssColor('--border-strong', '#9ca3af')
+  const text = cssColor('--text', '#111827')
+  const mutedText = cssColor('--text-muted', '#6b7280')
 
   return {
     primaryColor: surface,

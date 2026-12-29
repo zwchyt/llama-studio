@@ -150,8 +150,8 @@ interface LlamaCppApi {
   listChatTemplates: () => Promise<ModelFileInfo[]>
   listChatTemplatesRefresh: () => Promise<ModelFileInfo[]>
   openExternal: (url: string) => Promise<void>
+  /** @deprecated 内置 PDF 已改用 Chromium 原生查看器；仅 BrowserPdfView.tsx（待删除）仍引用 */
   fetchBinaryUrl: (url: string) => Promise<{ ok: boolean; contentType?: string; base64?: string; finalUrl?: string; error?: string }>
-  probePdfUrl: (url: string) => Promise<{ pdf: boolean; ok: boolean }>
   openChatWindow: (port: number) => Promise<void>
   waitForServer: (port: number) => Promise<boolean>
   fetchServerEndpoint: (port: number, endpoint: string) => Promise<{ ok: boolean; status?: number; text?: string; error?: string }>
@@ -375,7 +375,6 @@ interface LlamaCppApi {
     browserResolve: (id: number, result: { ok: boolean; title?: string; url?: string; error?: string }) => Promise<{ success: boolean }>
     browserSetGuest: (id: number | null) => Promise<{ ok: boolean; error?: string }>
     browserShow: (input: { type: 'file' | 'html' | 'url'; path?: string; html?: string; url?: string; title?: string; page?: number }) => Promise<{ ok: boolean; type: 'file' | 'html' | 'url'; title: string; url?: string; error?: string }>
-    browserSetPdfView: (active: boolean, rect?: { x: number; y: number; w: number; h: number }) => Promise<{ success: boolean }>
     browserCapture: (opts: { fullPage: boolean }) => Promise<{ ok: boolean; imageId?: string; mimeType?: 'image/png'; width?: number; height?: number; fullPage?: boolean; error?: string }>
     undo: (sessionId: string, toolCallId: string) => Promise<{ success: boolean; path?: string; error?: string }>
     setThinkingLevel: (sessionId: string, level: ThinkingLevel) => Promise<{ success: boolean; level?: ThinkingLevel }>

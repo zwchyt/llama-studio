@@ -5,63 +5,180 @@
       "name": "模型加载",
       "icon": "Box",
       "commands": [
-        { "arg": "--model", "label": "Model Path", "description": "启动时托管的 GGUF 模型路径；推理必需。其他选项可启动无模型状态进程，但 /api/models/load 无法选择启动时未提供的 GGUF", "type": "string", "placeholder": "C:\\models\\gemma-4-E4B-it-Q8_0.gguf" },
-        { "arg": "--mmproj", "label": "Multimodal Projector", "description": "多模态投影仪 GGUF；裸文件名会在模型同目录解析；'none' 禁用。需 --model。默认无 — 需显式传入匹配的投影仪", "type": "string", "placeholder": "mmproj-gemma-4-E4B-it-Q8_0.gguf" }
+        { "arg": "--model", "label": "模型路径", "description": "启动时托管的 GGUF 模型或本地 Qwen4 HuggingFace safetensors 快照路径；推理使用启动时选定的模型。", "type": "string", "placeholder": "C:\\models\\gemma-4-E4B-it-Q8_0.gguf" },
+        { "arg": "--mmproj", "label": "多模态投影文件", "description": "多模态投影仪 GGUF，或 Gemma 4 系列含视觉塔的 HuggingFace .safetensors 分片；裸文件名按模型同目录解析，none 禁用。需配合 --model，默认不自动加载。", "type": "string", "placeholder": "mmproj-gemma-4-E4B-it-Q8_0.gguf" },
+        { "arg": "--chat-template-file", "label": "Jinja 聊天模板文件", "description": "替换模型 GGUF 内置 tokenizer.chat_template 的 Jinja 文件；启动时解析，无法解析会报配置错误。仅作用于 --model 指定的模型。", "type": "string", "placeholder": "chat_template.jinja" },
+        { "arg": "--embeddings", "label": "Embedding 模式", "description": "托管 GGUF 嵌入编码器而非对话模型，提供 /v1/embeddings 与 /api/embed；需 --model，支持 cpu / ggml_cpu / ggml_metal / ggml_cuda，跳过聊天前缀预热。", "type": "boolean", "default": false },
+        { "arg": "--embedding-threads", "label": "Embedding CPU 线程数", "description": "嵌入编码器的 CPU 线程数；需配合 --embeddings，默认由后端自动选择。", "type": "number", "min": 1, "max": 1024 },
+        { "arg": "--embedding-context-size", "label": "Embedding 上下文长度", "description": "单条嵌入输入的最大 token 数；需配合 --embeddings，默认取模型上下文长度。", "type": "number", "min": 1, "max": 1000000 }
       ]
     },
     {
-      "name": "计算后端",
+      "name": "网络与服务",
+      "icon": "Server",
+      "commands": [
+        { "arg": "--port", "label": "监听端口", "description": "TCP 监听端口（1-65535），默认 5000（PORT 环境变量可覆盖）。macOS 上 5000 常被 AirPlay 接收器占用。", "type": "number", "default": 5000, "min": 1, "max": 65535, "env": "PORT" },
+        { "arg": "--host", "label": "监听地址", "description": "绑定网卡地址，默认 0.0.0.0（所有网卡）；仅本机访问可设 127.0.0.1（HOST 环境变量可覆盖）。", "type": "string", "default": "0.0.0.0", "placeholder": "127.0.0.1", "env": "HOST" },
+        { "arg": "--urls", "label": "完整监听 URL", "description": "分号分隔的完整监听 URL，用于 HTTPS 或同时绑定多个端点；同时给出 --port/--host 时以后者为准，回退 ASPNETCORE_URLS。", "type": "string", "placeholder": "http://0.0.0.0:8080;https://0.0.0.0:8443", "env": "ASPNETCORE_URLS" },
+        { "arg": "--no-webui", "label": "关闭内置 WebUI", "description": "不提供自带网页聊天界面，GET / 仅返回存活文本；所有 HTTP API（含 /uploads）保持可用。默认开启 WebUI。", "type": "boolean", "default": false, "env": "TS_NO_WEBUI" },
+        { "arg": "--no-prefix-cache", "label": "关闭前缀缓存", "description": "关闭运行时前缀复用、启动提示准备与跨启动持久化。默认启用 Radix KV 缓存并在启动时预计算共享前缀，可显著降低首字延迟，但提示词/技能/模型变更后首次启动会变慢。", "type": "boolean", "default": false, "env": "TENSORSHARP_PREFIX_CACHE_DIR" },
+        { "arg": "--redis-url", "label": "Responses API Redis 地址", "description": "Responses API 存储用的 Redis 连接串，让 /v1/responses/{id} 与 previous_response_id 跨重启保留并可在多实例间共享；缺省为有界内存缓存。", "type": "string", "placeholder": "localhost:6379", "env": "TS_RESPONSES_STORE_REDIS_URL" }
+      ]
+    },
+    {
+      "name": "计算后端与多卡部署",
       "icon": "Cpu",
       "commands": [
-        { "arg": "--backend", "label": "Compute Backend", "description": "计算后端：cpu / cuda / mlx / ggml_cpu / ggml_metal / ggml_cuda / ggml_vulkan（不填自动选择：macOS 默认 ggml_metal，其他平台 ggml_cpu；BACKEND 环境变量可覆盖）", "type": "select", "options": ["cpu", "cuda", "mlx", "ggml_cpu", "ggml_metal", "ggml_cuda", "ggml_vulkan"], "default": "", "env": "BACKEND" },
-        { "arg": "--gpu-device", "label": "GPU Device Index", "description": "ggml_vulkan 后端的 Vulkan 设备索引（多 GPU 主机，如集成 Intel GPU 与独立 NVIDIA GPU 并存时选择）", "type": "number", "default": 0, "min": 0, "max": 64, "env": "TS_GGML_VULKAN_DEVICE" },
-        { "arg": "--list-gpus", "label": "List GPUs", "description": "列出 ggml-vulkan 可见的 Vulkan 设备（索引 + 适配器名）后退出", "type": "boolean", "default": false }
+        { "arg": "--backend", "label": "计算后端", "description": "计算后端：cpu / cuda / mlx / ggml_cpu / ggml_metal / ggml_cuda / ggml_vulkan。默认 macOS 为 ggml_metal，其他平台 ggml_cpu。", "type": "select", "default": "", "options": ["cpu","cuda","mlx","ggml_cpu","ggml_metal","ggml_cuda","ggml_vulkan"], "env": "BACKEND" },
+        { "arg": "--gpu-device", "label": "Vulkan GPU 设备索引", "description": "ggml_vulkan 后端在多 GPU 主机（如集显 + 独显）上的 Vulkan 设备索引，默认 0。", "type": "number", "default": 0, "min": 0, "max": 64, "env": "TS_GGML_VULKAN_DEVICE" },
+        { "arg": "--list-gpus", "label": "列出 Vulkan GPU", "description": "列出 ggml-vulkan 可见的 Vulkan 设备（索引 + 适配器名称）后退出。", "type": "boolean", "default": false },
+        { "arg": "--tp", "label": "张量并行 GPU 数", "description": "在 N 张本地 GPU 间做张量并行（切分支持的权重张量并逐 token 合并）；支持 cuda / ggml_cuda / ggml_vulkan。默认 1。", "type": "number", "default": 1, "min": 1, "max": 16, "env": "TENSORSHARP_TP_DEGREE" },
+        { "arg": "--layer-split", "label": "按层拆分 GPU 数", "description": "将连续整层分布到 N 张本地 GPU 以提升容量（不切分权重张量）；可与 --tp 组合为混合放置。默认 1。", "type": "number", "default": 1, "min": 1, "max": 16, "env": "TENSORSHARP_LAYER_SPLIT_DEGREE" },
+        { "arg": "--tp-node-id", "label": "多节点编号", "description": "多节点张量并行/层拆分的本节点 0 基 ID；服务端只能作为 node 0，其余节点用 TensorSharp.Cli 作为 worker 启动。需配合 --tp-peers。", "type": "number", "min": 0, "max": 64, "env": "TENSORSHARP_TP_NODE_ID" },
+        { "arg": "--tp-peers", "label": "多节点地址列表", "description": "集群全部节点的逗号分隔 host:port（或 [IPv6]:port）列表，按节点 ID 排序，所有节点须传相同列表。需配合 --tp-node-id。", "type": "string", "placeholder": "192.168.1.10:9500,192.168.1.11:9500", "env": "TENSORSHARP_TP_PEERS" }
       ]
     },
     {
-      "name": "采样参数",
+      "name": "生成与采样",
       "icon": "Sliders",
       "commands": [
-        { "arg": "--max-tokens", "label": "Max Tokens", "description": "每个请求的最大生成 token 数", "type": "number", "default": 20000, "min": 1, "max": 1000000, "env": "MAX_TOKENS" },
-        { "arg": "--temperature", "label": "Temperature", "description": "采样温度（0 = 贪心）", "type": "number", "default": 0.8, "min": 0, "max": 2, "env": "TENSORSHARP_TEMPERATURE" },
-        { "arg": "--top-k", "label": "Top-K", "description": "Top-K 过滤（0 = 禁用）", "type": "number", "default": 40, "min": 0, "max": 1000, "env": "TENSORSHARP_TOP_K" },
-        { "arg": "--top-p", "label": "Top-P", "description": "核采样阈值（1.0 = 禁用）", "type": "number", "default": 0.9, "min": 0, "max": 1, "env": "TENSORSHARP_TOP_P" },
-        { "arg": "--min-p", "label": "Min-P", "description": "最小概率过滤（0 = 禁用）", "type": "number", "default": 0, "min": 0, "max": 1, "env": "TENSORSHARP_MIN_P" },
-        { "arg": "--repeat-penalty", "label": "Repeat Penalty", "description": "重复惩罚（1.0 = 无）", "type": "number", "default": 1.1, "min": 0, "max": 2, "env": "TENSORSHARP_REPEAT_PENALTY" },
-        { "arg": "--repeat-last-n", "label": "Repeat Last N", "description": "近期 token 惩罚窗口（0 = 禁用，-1 = 全部）", "type": "number", "default": 64, "min": -1, "max": 65536, "env": "TENSORSHARP_REPEAT_LAST_N" },
-        { "arg": "--presence-penalty", "label": "Presence Penalty", "description": "存在惩罚（0 = 禁用）", "type": "number", "default": 0, "min": 0, "max": 2, "env": "TENSORSHARP_PRESENCE_PENALTY" },
-        { "arg": "--frequency-penalty", "label": "Frequency Penalty", "description": "频率惩罚（0 = 禁用）", "type": "number", "default": 0, "min": 0, "max": 2, "env": "TENSORSHARP_FREQUENCY_PENALTY" },
-        { "arg": "--seed", "label": "Seed", "description": "随机种子（-1 = 非确定性）", "type": "number", "default": -1, "min": -1, "max": 2147483647, "env": "TENSORSHARP_SEED" },
-        { "arg": "--stop", "label": "Stop Sequence", "description": "停止序列；可重复指定多个（如 --stop \"</s>\"）", "type": "string", "placeholder": "</s>" }
+        { "arg": "--max-tokens", "label": "最大生成 Token", "description": "单请求最大生成 token 数：请求未指定时作为默认值，超过时作为上限。默认 20000（不限制）。", "type": "number", "default": 20000, "min": 1, "max": 1000000, "env": "MAX_TOKENS" },
+        { "arg": "--temperature", "label": "采样温度", "description": "采样温度，0 = 贪心。默认 0.8。", "type": "number", "default": 0.8, "min": 0, "max": 2, "env": "TENSORSHARP_TEMPERATURE" },
+        { "arg": "--top-k", "label": "Top-K", "description": "Top-K 过滤，0 = 禁用。默认 40。", "type": "number", "default": 40, "min": 0, "max": 1000, "env": "TENSORSHARP_TOP_K" },
+        { "arg": "--top-p", "label": "Top-P", "description": "核采样阈值，1.0 = 禁用。默认 0.9。", "type": "number", "default": 0.9, "min": 0, "max": 1, "env": "TENSORSHARP_TOP_P" },
+        { "arg": "--min-p", "label": "Min-P", "description": "最小概率过滤，0 = 禁用。默认 0。", "type": "number", "default": 0, "min": 0, "max": 1, "env": "TENSORSHARP_MIN_P" },
+        { "arg": "--repeat-penalty", "label": "重复惩罚", "description": "重复惩罚系数，1.0 = 无。默认 1.1。", "type": "number", "default": 1.1, "min": 0, "max": 2, "env": "TENSORSHARP_REPEAT_PENALTY" },
+        { "arg": "--repeat-last-n", "label": "惩罚回溯窗口", "description": "近期 token 惩罚窗口，0 = 禁用，-1 = 全部。默认 64。", "type": "number", "default": 64, "min": -1, "max": 65536, "env": "TENSORSHARP_REPEAT_LAST_N" },
+        { "arg": "--presence-penalty", "label": "存在惩罚", "description": "存在惩罚，0 = 禁用。默认 0。", "type": "number", "default": 0, "min": 0, "max": 2, "env": "TENSORSHARP_PRESENCE_PENALTY" },
+        { "arg": "--frequency-penalty", "label": "频率惩罚", "description": "频率惩罚，0 = 禁用。默认 0。", "type": "number", "default": 0, "min": 0, "max": 2, "env": "TENSORSHARP_FREQUENCY_PENALTY" },
+        { "arg": "--seed", "label": "随机种子", "description": "随机种子，-1 = 非确定性。默认 -1。", "type": "number", "default": -1, "min": -1, "max": 2147483647, "env": "TENSORSHARP_SEED" },
+        { "arg": "--stop", "label": "停止序列", "description": "停止序列，可重复指定多个（如 --stop \"</s>\"）。", "type": "string", "placeholder": "</s>" },
+        { "arg": "--sampling-precedence", "label": "采样优先级", "description": "当请求也携带你固定的采样参数时谁优先：config（默认，固定值优先，防止客户端硬编码 temperature/top_p 覆盖）或 request（客户端优先）。未固定的参数仍来自请求。", "type": "select", "default": "config", "options": ["config","request"], "env": "TENSORSHARP_SAMPLING_PRECEDENCE" }
       ]
     },
     {
-      "name": "KV 缓存",
+      "name": "MoE 与 KV 缓存",
       "icon": "Database",
       "commands": [
-        { "arg": "--kv-cache-dtype", "label": "KV Cache Dtype", "description": "KV 缓存精度：f32 / f16 / q8_0 / q4_0。量化缓存以轻微数值漂移换内存（auto = 后端/模型自动选择）", "type": "select", "options": ["auto", "f32", "f16", "q8_0", "q4_0"], "default": "auto", "env": "KV_CACHE_DTYPE" },
-        { "arg": "--paged-kv", "label": "Paged KV Cache", "description": "启用跨会话分页 KV 缓存（请求间前缀复用）。默认关闭", "type": "boolean", "default": false },
-        { "arg": "--no-paged-kv", "label": "Disable Paged KV", "description": "禁用分页 KV 缓存", "type": "boolean", "default": false }
+        { "arg": "--n-cpu-moe", "label": "MoE CPU 卸载层数", "description": "将前 N 层路由 MoE 专家权重留在内存并用 CPU 计算（注意力、归一化、路由器与共享专家仍在加速器）；可填 all。默认 0（全部在加速器）。", "type": "string", "short": "-ncmoe", "default": "0", "placeholder": "32 或 all", "env": "TS_N_CPU_MOE" },
+        { "arg": "--cpu-moe", "label": "全部 MoE 卸载到 CPU", "description": "--n-cpu-moe all 的简写：所有路由专家留在系统内存。默认关闭。", "type": "boolean", "short": "-cmoe", "default": false, "env": "TS_CPU_MOE" },
+        { "arg": "--cpu-moe-threads", "label": "MoE CPU 线程数", "description": "主机侧专家矩阵乘的工作线程数；默认按进程可用 CPU 并行度自动推算（含亲和性与 cgroup 配额限制），不要超过配额以免超额订阅导致吞吐骤降。", "type": "number", "min": 1, "max": 256, "env": "TS_CPU_MOE_THREADS" },
+        { "arg": "--kv-cache-dtype", "label": "KV 缓存精度", "description": "KV 缓存精度：f32 / f16 / q8_0 / q4_0，量化缓存以轻微数值漂移换内存；auto = 由后端/模型自动选择。", "type": "select", "default": "auto", "options": ["auto","f32","f16","q8_0","q4_0"], "env": "KV_CACHE_DTYPE" }
       ]
     },
     {
-      "name": "调度",
+      "name": "精度与加速",
       "icon": "Zap",
       "commands": [
-        { "arg": "--continuous-batching", "label": "Continuous Batching", "description": "跨并发请求的分页注意力连续批处理（别名 --paged-batching）。默认开启", "type": "boolean", "default": true },
-        { "arg": "--no-continuous-batching", "label": "Disable Continuous Batching", "description": "禁用连续批处理（别名 --no-paged-batching）", "type": "boolean", "default": false },
-        { "arg": "--prefill-chunk-size", "label": "Prefill Chunk Size", "description": "争用下的分块预填充粒度；小块让并行解码更频繁获得 GPU 时间", "type": "number", "default": 1024, "min": 16, "max": 65536 }
+        { "arg": "--nvfp4-prompt-activations", "label": "NVFP4 提示词激活精度", "description": "NVFP4 模型提示词行乘积的激活精度：fp4（默认，W4A4，CC 12.x GPU 的 FP4 张量核心）或 q8（W4A8，困惑度更低但提示更慢）。", "type": "select", "default": "fp4", "options": ["fp4","q8"] },
+        { "arg": "--prompt-attention", "label": "CUDA 提示词注意力精度", "description": "--backend cuda 下提示词分块注意力运算：int8（sm_120a/121a 上为 8-bit QK^T + E4M3 PV，其他为 f16）、f16（16 位传统内核）、f32acc（F32 累加）。", "type": "select", "default": "int8", "options": ["int8","f16","f32acc"], "env": "TS_PROMPT_ATTENTION" },
+        { "arg": "--diffusion-products", "label": "扩散模型权重乘积精度", "description": "ggml_cuda / ggml_metal 上扩散模型宽权重乘积运算：bf16（默认）、int8、int8-all（仅 ggml_cuda，含 VAE 解码器 F16 投影）。", "type": "select", "default": "bf16", "options": ["bf16","int8","int8-all"], "env": "TS_DIFFUSION_PRODUCTS" }
       ]
     },
     {
-      "name": "MTP 推测解码",
+      "name": "调度与推测解码",
       "icon": "GitBranch",
       "commands": [
-        { "arg": "--mtp-spec", "label": "MTP Speculative", "description": "启用 MTP/NextN 推测解码（模型需带草稿头）。默认关闭", "type": "boolean", "default": false },
-        { "arg": "--no-mtp-spec", "label": "Disable MTP", "description": "禁用 MTP 推测解码", "type": "boolean", "default": false },
-        { "arg": "--mtp-draft", "label": "MTP Draft Tokens", "description": "每步最大草稿 token 数", "type": "number", "default": 8, "min": 1, "max": 64 },
-        { "arg": "--mtp-pmin", "label": "MTP Min Draft Prob", "description": "最小草稿 token 概率（0, 1]；低于则停止起草", "type": "number", "default": 0.75, "min": 0, "max": 1 },
-        { "arg": "--mtp-draft-model", "label": "MTP Draft Model", "description": "独立草稿 GGUF（草稿头单独成文件的模型，如 Gemma 4 assistant；Qwen3.6 内嵌草稿头无需此参数）", "type": "string", "placeholder": "gemma-4-E4B-it-assistant.Q8_0.gguf" }
+        { "arg": "--continuous-batching", "label": "连续批处理", "description": "跨并发请求的分页注意力连续批处理，默认开启。", "type": "boolean", "default": true },
+        { "arg": "--no-spec", "label": "关闭推测解码", "description": "显式关闭推测解码，即使指定了 --draft-model 也会失效。", "type": "boolean", "default": false },
+        { "arg": "--no-continuous-batching", "label": "关闭连续批处理", "description": "关闭跨并发请求的分页注意力连续批处理。", "type": "boolean", "default": false },
+        { "arg": "--prefill-chunk-size", "label": "预填充分块大小", "description": "有解码进行中时单请求的预填充 token 上限；较小分块让流式请求更频繁获得 GPU 时间。默认 256。", "type": "number", "default": 256, "min": 1, "max": 65536 },
+        { "arg": "--spec", "label": "启用推测解码", "description": "启用草稿模型提议 + 主干批验证的推测解码；嵌入 NextN 草稿头的模型（Qwen 3.6/3.8、GLM-5.2/5.3）及 --spec-type ngram 需要此开关。默认关闭。", "type": "boolean", "default": false },
+        { "arg": "--spec-type", "label": "推测解码算法", "description": "推测算法（不单独启用推测）：auto（默认，用模型自带草稿器）、draft-head、block、ngram（后缀匹配，无需训练权重）。", "type": "select", "default": "auto", "options": ["auto","draft-head","block","ngram"] },
+        { "arg": "--spec-draft", "label": "每步草稿 Token 数", "description": "每步最多草稿 token 数（1-64），默认 8。", "type": "number", "default": 8, "min": 1, "max": 64 },
+        { "arg": "--spec-pmin", "label": "草稿置信度阈值", "description": "草稿置信度门限 [0,1]，低于则停止起草，0 表示关闭门限；各算法默认值不同（草稿头 0.15、block 0.35、ngram 0）。", "type": "number", "min": 0, "max": 1 },
+        { "arg": "--draft-model", "label": "独立草稿模型", "description": "单独 GGUF 草稿器（如 DeepSeek V4 DSpark、Qwen 3.8 DFlash2、Gemma 4 assistant 头）；指定即自动启用推测解码，无需 --spec。", "type": "string", "placeholder": "Qwen3.8-27B-DFlash2-Q4_K_M.gguf" }
+      ]
+    },
+    {
+      "name": "图像与 LoRA",
+      "icon": "Image",
+      "commands": [
+        { "arg": "--qwen-image-vae", "label": "Qwen-Image VAE", "description": "Qwen-Image-2.1 的 VAE（safetensors 或转换后的 GGUF）；默认扫描同目录 qwen_image_2.1_vae*.safetensors。", "type": "string", "placeholder": "qwen_image_2.1_vae_bf16.safetensors" },
+        { "arg": "--qwen-image-vl", "label": "Qwen-Image 文本编码器", "description": "Qwen3-VL-8B 文本编码器 GGUF；默认扫描同目录。", "type": "string", "placeholder": "Qwen3VL-8B-Instruct-Q4_K_M.gguf" },
+        { "arg": "--qwen-image-mmproj", "label": "Qwen-Image 视觉投影", "description": "Qwen3-VL-8B 视觉投影 GGUF，图像编辑必需；默认扫描同目录。", "type": "string", "placeholder": "mmproj-Qwen3VL-8B-Instruct-F16.gguf" },
+        { "arg": "--qwen-image-variant", "label": "Qwen-Image 检查点版本", "description": "声明 DiT GGUF 是 base 还是 turbo（权重本身无法区分）；turbo 默认走 8 步 CFG 1 调度并拒绝其他步数。缺省按文件名是否含 turbo 推断。", "type": "select", "default": "", "options": ["base","turbo"] },
+        { "arg": "--lora", "label": "图像 LoRA 插件", "description": "Qwen-Image-2.1 / MiniMax-H3 的 LoRA 插件配置 .json（首次使用下载权重）或 LoRA .safetensors；可重复指定以叠加。默认无。", "type": "string", "placeholder": "config/lora/qwen-image-2.1-viggle-turbo.json" },
+        { "arg": "--lora-scale", "label": "LoRA 强度", "description": "前一个 --lora 的强度（乘以 alpha/rank）；默认取插件配置的 scale，否则 1.0。MiniMax-H3 拒绝负值。", "type": "number", "default": 1, "min": 0, "max": 10 },
+        { "arg": "--lora-config", "label": "LoRA 配套配置", "description": "前一个 --lora 的伴随配置：TensorSharp LoRA 配置、PEFT adapter_config.json 或 VideoX-Fun pdd_config.json；提供采样配方与默认强度。", "type": "string", "placeholder": "config/lora/qwen-image-2.1-viggle-turbo.json" },
+        { "arg": "--loras-dir", "label": "文本模型 LoRA 目录", "description": "文本模型 LoRA 适配器目录（GGUF 或 .safetensors，需以 <tensor>.lora_a/.lora_b 命名）；启动时加载顶层全部适配器，POST /v1/loras 仅能加载此目录内文件，最多 32 个。", "type": "string", "placeholder": "/srv/loras", "env": "TS_LORAS_DIR" }
+      ]
+    },
+    {
+      "name": "视频生成",
+      "icon": "Sparkles",
+      "commands": [
+        { "arg": "--video-width", "label": "视频默认宽度", "description": "请求省略 width 时的默认输出宽度；WebUI 不发送尺寸，这是主要画质调节项，会向上取整到模型网格。", "type": "number", "min": 64, "max": 8192 },
+        { "arg": "--video-height", "label": "视频默认高度", "description": "请求省略 height 时的默认输出高度；别名 --height 同时设置 Qwen-Image-2.1 默认图片高度。", "type": "number", "min": 64, "max": 8192 },
+        { "arg": "--video-steps", "label": "视频去噪步数", "description": "请求省略 steps 时的默认去噪步数，画质/耗时的主要权衡项；服务端自身无默认值，各模型用自己的默认。", "type": "number", "min": 1, "max": 200 },
+        { "arg": "--video-mode", "label": "视频条件模式", "description": "请求省略 videoMode 时的默认模式：t2v（纯文生视频）、i2v（首帧图动画）、fl2v（首尾帧约束）。", "type": "select", "options": ["t2v","i2v","fl2v"] },
+        { "arg": "--video-frames", "label": "视频帧数", "description": "请求省略 frames 时的默认输出帧数，会对齐到模型时间网格（Wan 为 4k+1，MiniMax-H3 为 17k+5）。", "type": "number", "min": 1, "max": 1000 },
+        { "arg": "--fps", "label": "MP4 播放帧率", "description": "请求省略 fps 时的默认 MP4 播放帧率（模型默认 16，Wan2.2-TI2V 为 24）；只改变播放速率，不改变生成内容。", "type": "number", "default": 16, "min": 1, "max": 120 },
+        { "arg": "--video-vae", "label": "视频 VAE", "description": "视频 VAE（如 wan_2.1_vae.safetensors / minimax_h3_video_vae_fp16.safetensors）；默认扫描 DiT 模型同目录及 VAE/ 子目录。", "type": "string", "placeholder": "wan_2.1_vae.safetensors", "env": "TS_VIDEO_VAE" },
+        { "arg": "--video-text-encoder", "label": "视频文本编码器", "description": "文本编码器 GGUF（Wan 用 UMT5-XXL，MiniMax-H3 用 Qwen3-VL-32B）；默认扫描同目录。", "type": "string", "placeholder": "UMT5-XXL-Q4_K_M.gguf", "env": "TS_VIDEO_TEXT_ENCODER" },
+        { "arg": "--video-dit2", "label": "双专家第二 DiT", "description": "双专家模型的第二个扩散专家（如 Wan 2.2 A14B 与 --model 配对的高/低噪声专家）；默认按名称在同目录或相邻目录自动解析。", "type": "string", "placeholder": "wan2.2_i2v_A14b_low_noise-Q4_K_M.gguf", "env": "TS_VIDEO_DIT2" },
+        { "arg": "--audio-vae", "label": "视频音频 VAE", "description": "视频同时生成音轨时所需的音频 VAE（minimax_h3_audio_vae_fp32.safetensors）；不传仍可生成视频，只是无音轨。", "type": "string", "placeholder": "minimax_h3_audio_vae_fp32.safetensors" },
+        { "arg": "--video-upscaler", "label": "潜在空间超分模型", "description": "两阶段模型的 x2 潜在超分器（如 LTX 2.5：半分辨率生成、超分、精修）；默认模型旁的 latent_upscale_models/ 目录。", "type": "string", "placeholder": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", "env": "TS_VIDEO_UPSCALER" },
+        { "arg": "--video-diffusion-vae", "label": "LTX 2.5 扩散视频解码器", "description": "可选启用 LTX 2.5 扩散视频解码器（更干净、少噪点与闪烁，但画面偏柔和），仅支持 MLX 与 CPU；默认关闭，使用卷积 --video-vae。", "type": "string", "placeholder": "ltx-2.5-video-vae-bf16.safetensors", "env": "TS_VIDEO_DIFFUSION_VAE" }
+      ]
+    },
+    {
+      "name": "上传存储",
+      "icon": "FileText",
+      "commands": [
+        { "arg": "--upload-max-mb", "label": "单文件上传上限 (MB)", "description": "客户端写入的单文件上限（/api/upload 与聊天请求中的 base64 附件）；默认 500 MB，POST /api/upload 请求体下限恒为 500 MB。", "type": "number", "default": 500, "min": 1, "max": 100000, "env": "TS_UPLOAD_MAX_MB" },
+        { "arg": "--upload-quota-mb", "label": "上传目录总配额 (MB)", "description": "上传目录总预算，含客户端上传、解码附件与生成输出；超额请求在处理前即被拒绝。默认关闭。", "type": "number", "min": 1, "max": 1000000, "env": "TS_UPLOAD_QUOTA_MB" },
+        { "arg": "--upload-ttl-hours", "label": "上传文件保留时长 (小时)", "description": "自动删除上传目录中超过该小时数的文件（支持小数）；默认关闭，因为聊天会话会按路径复用附件。", "type": "number", "min": 0.1, "max": 100000, "env": "TS_UPLOAD_TTL_HOURS" }
+      ]
+    },
+    {
+      "name": "子代理",
+      "icon": "Network",
+      "commands": [
+        { "arg": "--no-multi-agent", "label": "关闭模型自主委派", "description": "禁用模型自主选择的子代理委派（或 TS_NO_MULTI_AGENT=1）；请求也可发送 multi_agent:false。", "type": "boolean", "default": false, "env": "TS_NO_MULTI_AGENT" },
+        { "arg": "--agents-max-concurrent", "label": "并发子代理上限", "description": "单次请求树中同时活跃的子代理数上限，默认 3。", "type": "number", "default": 3, "min": 1, "max": 64 },
+        { "arg": "--agents-max-count", "label": "子代理总数上限", "description": "单次请求最多创建的子代理数，默认 8。", "type": "number", "default": 8, "min": 1, "max": 128 },
+        { "arg": "--agents-max-depth", "label": "委派层级上限", "description": "最大委派深度，默认 2。", "type": "number", "default": 2, "min": 1, "max": 16 },
+        { "arg": "--agents-max-rounds", "label": "子代理生成轮次上限", "description": "每个子代理的最大生成轮数，默认 8。", "type": "number", "default": 8, "min": 1, "max": 64 },
+        { "arg": "--agents-max-generations", "label": "后代总生成预算", "description": "所有后代子代理共享的生成次数预算，默认 48。", "type": "number", "default": 48, "min": 1, "max": 1000 },
+        { "arg": "--agents-timeout", "label": "子代理超时 (秒)", "description": "子代理生命周期上限（秒），默认 180。", "type": "number", "default": 180, "min": 1, "max": 36000 },
+        { "arg": "--agents-max-result-chars", "label": "子代理报告字数上限", "description": "每个子代理返回报告的最大字符数，默认 8000。", "type": "number", "default": 8000, "min": 100, "max": 1000000 },
+        { "arg": "--agents-allow-worker-tools", "label": "允许工作代理编辑文件", "description": "允许工作代理使用获准工具编辑私有工作区；子代理 shell 执行要求工作区读隔离。Explorer / Reviewer 始终只读。", "type": "boolean", "default": false }
+      ]
+    },
+    {
+      "name": "技能与代码执行",
+      "icon": "Shield",
+      "commands": [
+        { "arg": "--skills-dir", "label": "技能扫描目录", "description": "扫描 SKILL.md 技能包的目录，可重复指定；根目录可放单个技能或多技能（最多嵌套三层）。命令行根目录会替换配置文件中的根目录；始终先扫描可执行文件旁的 skills/。", "type": "string", "placeholder": "./skills", "env": "TS_SKILLS_DIR" },
+        { "arg": "--skill", "label": "默认注入技能", "description": "为每次请求强制指定某个技能，而非等客户端在 skills 数组中点名；可重复指定。请求自带 skills 时会完全替换而非叠加。", "type": "string", "placeholder": "pdf" },
+        { "arg": "--list-skills", "label": "列出技能注册表", "description": "不加载模型，打印技能注册表及加载失败目录与原因后退出。", "type": "boolean", "default": false },
+        { "arg": "--no-skills", "label": "关闭 Agent Skills", "description": "完全关闭技能：不扫描目录、不映射 /v1/skills 与 /api/skills，且拒绝聊天请求中的 skills 字段。默认启用。", "type": "boolean", "default": false, "env": "TS_NO_SKILLS" },
+        { "arg": "--skills-no-discovery", "label": "关闭技能自动发现", "description": "仅向请求暴露其点名的技能，不再广播整个技能注册表供模型自行挑选；请求可用 skills_discovery 覆盖。默认开启发现。", "type": "boolean", "default": false },
+        { "arg": "--skills-allow-exec", "label": "允许执行技能脚本", "description": "允许模型在本机运行技能包附带脚本，相当于以服务端账户执行任意代码；接受技能上传或暴露给不可信客户端时请保持关闭。默认关闭。", "type": "boolean", "default": false, "env": "TS_SKILLS_ALLOW_EXEC" },
+        { "arg": "--skills-sandbox", "label": "技能脚本沙箱强度", "description": "技能脚本的 OS 隔离要求：required（默认，无沙箱时拒绝运行）、preferred（尽量沙箱，否则仍运行）、off（仅进程内限制）。", "type": "select", "default": "required", "options": ["off","preferred","required"], "env": "TS_SKILLS_SANDBOX" },
+        { "arg": "--skills-allow-network", "label": "允许技能脚本联网", "description": "允许沙箱内技能脚本访问网络；默认拒绝，以防脚本外传读取到的敏感内容。", "type": "boolean", "default": false, "env": "TS_SKILLS_ALLOW_NETWORK" },
+        { "arg": "--skills-max-rounds", "label": "单轮技能调用次数上限", "description": "单次回复中模型获取技能内容或运行/阅读/修复代码的最大轮数（1-64），默认 8，开启 --code-exec 时为 24。", "type": "number", "default": 8, "min": 1, "max": 64, "env": "TS_SKILLS_MAX_ROUNDS" },
+        { "arg": "--code-exec", "label": "启用模型 Shell 工具", "description": "向模型提供 shell / read_file / apply_patch / write_file 工具，在沙箱中运行模型编写的命令。Windows 无可用隔离沙箱，必须配合 --code-exec-unconfined 才生效。默认关闭。", "type": "boolean", "default": false, "env": "TS_CODE_EXEC" },
+        { "arg": "--code-exec-allow-install", "label": "允许模型安装依赖包", "description": "允许模型在会话环境中 pip / npm 安装包；宿主读取并校验包名后自行执行安装，不接受模型命令中指定的镜像源。需 --code-exec。", "type": "boolean", "default": false, "env": "TS_CODE_EXEC_ALLOW_INSTALL" },
+        { "arg": "--code-exec-allow-network", "label": "允许模型命令联网", "description": "允许模型编写的命令无限制访问 IP 网络（含 DNS、重定向与远程 API）；默认拒绝，需显式开启。Windows 上仍需 --code-exec-unconfined。", "type": "boolean", "default": false, "env": "TS_CODE_EXEC_ALLOW_NETWORK" },
+        { "arg": "--code-exec-unconfined", "label": "允许非隔离命令执行", "description": "在 OS 无法隔离的主机上仍执行模型命令；Windows 上是 --code-exec 生效的唯一途径。模型命令将以本进程权限读写文件与网络，勿在他人可访问的服务器上开启。", "type": "boolean", "default": false },
+        { "arg": "--code-exec-packages", "label": "允许安装的包名白名单", "description": "逗号分隔的允许安装包名，其他包名一律拒绝（最多 16 个匹配包）；留空表示不限制。仅在 --code-exec-allow-install 下有意义。", "type": "string", "placeholder": "numpy,pandas,reportlab" },
+        { "arg": "--code-exec-install-index", "label": "依赖安装镜像源", "description": "指定宿主执行包安装时使用的包索引 URL；模型命令里写的 --index-url / -i / --find-links 仍会被拒绝。", "type": "string", "placeholder": "https://pypi.example.com/simple", "env": "TS_CODE_EXEC_INSTALL_INDEX" },
+        { "arg": "--code-exec-install-domains", "label": "依赖安装允许域名", "description": "宿主执行安装可访问的域名列表（精确名或 *.suffix 通配符），逗号分隔；空值完全关闭域名固定。默认 pypi.org,files.pythonhosted.org,registry.npmjs.org。", "type": "string", "placeholder": "<list>", "default": "pypi.org,files.pythonhosted.org,registry.npmjs.org", "env": "TS_CODE_EXEC_INSTALL_DOMAINS" },
+        { "arg": "--code-exec-timeout", "label": "单条命令超时 (秒)", "description": "单条命令超时前被杀掉的整秒数，默认 120；单次调用可请求更少或最多 10 分钟。", "type": "number", "default": 120, "min": 1, "max": 600 },
+        { "arg": "--code-exec-temperature", "label": "代码轮次采样温度", "description": "模型运行代码这一轮的温度（0-2），负数表示不改动采样；默认不设置，且会移除 Ollama 默认重复惩罚以免干扰代码缩进。", "type": "number", "min": -1, "max": 2 },
+        { "arg": "--code-exec-shell", "label": "代码执行 Shell", "description": "指定运行命令的 Shell；默认 macOS/Linux 为 bash（其次 sh），Windows 为 PowerShell（故意拒绝 PATH 中的裸 bash，因其可能是 WSL 启动器）。", "type": "string", "placeholder": "powershell" },
+        { "arg": "--code-exec-max-output", "label": "命令输出保留字节数", "description": "单条命令输出保留并展示给模型的字节数，超限时丢弃中间部分保留头尾；默认 32768。", "type": "number", "default": 32768, "min": 1024, "max": 10000000 }
+      ]
+    },
+    {
+      "name": "配置与诊断",
+      "icon": "Settings",
+      "commands": [
+        { "arg": "--config", "label": "JSON 配置文件", "description": "从 JSON 文件读取选项，键名与长选项一致；命令行单值选项覆盖文件条目，可重复选项（--stop/--skill/--lora 等）追加。", "type": "string", "placeholder": "server.json" },
+        { "arg": "--otel-endpoint", "label": "OpenTelemetry 收集器地址", "description": "通过 OTLP 导出追踪、指标与日志的绝对 http/https 地址（默认 gRPC 4317，http/protobuf 为 4318）；默认关闭，提示词与输出会被脱敏。", "type": "string", "placeholder": "http://localhost:4317", "env": "OTEL_EXPORTER_OTLP_ENDPOINT" },
+        { "arg": "--help", "label": "显示帮助", "description": "显示完整参数帮助并退出（不带参数启动时也会显示）。", "type": "boolean", "default": false }
       ]
     }
   ]

@@ -73,7 +73,6 @@ export default function UpdateBanner({ hidden, switcher }: BannerSlotProps = {})
       setUpdateDismissed(true)
       const backendsData = await window.api.listBackends()
       setBackends(backendsData)
-      if (backendsData.length > 0) useStore.getState().setActiveBackend(backendsData[0])
     } else if (res) {
       notify(`下载失败：${res.error}`, 'error')
     }

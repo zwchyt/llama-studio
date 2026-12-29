@@ -334,25 +334,86 @@ const LLAMA_CPP_EXE_NAMES = new Set(['llama-server', 'llama-server.exe', 'main',
 const SD_CPP_EXE_NAMES = new Set(['sd-server', 'sd-server.exe', 'sd-cli', 'sd-cli.exe', 'sd-convert', 'sd-convert.exe'])
 // audio.cpp 的可执行文件（audiocpp_server = HTTP 服务（自带 WebUI），audiocpp_cli = 命令行推理）
 const AUDIO_CPP_EXE_NAMES = new Set(['audiocpp_server', 'audiocpp_server.exe', 'audiocpp_cli', 'audiocpp_cli.exe'])
+// 安装时写入后端目录的引擎类型标记（如 unsloth）：它的仓库名 / exe 与官方 llama.cpp 相同，
+// 版本目录名也不含 unsloth，注册表一旦被重扫或重建就会丢失显式类型，只能靠目录内标记兜底
+const ENGINE_KIND_MARKER = '.engine-kind'
+const KNOWN_ENGINE_KINDS: ReadonlySet<string> = new Set<string>([
+  'llamacpp', 'tensorsharp', 'turboquant', 'beellama', 'sdcpp', 'audiocpp', 'basalt', 'unsloth'
+])
+function readEngineKindMarker(dirPath: string): EngineKind | undefined {
+  try {
+    const v = readFileSync(join(dirPath, ENGINE_KIND_MARKER), 'utf-8').trim()
+    if (KNOWN_ENGINE_KINDS.has(v)) return v as EngineKind
+  } catch { /* 无标记文件 */ }
+  return undefined
+}
+// backend/ 下的目录名统一以引擎名开头，便于直接区分（llamacpp- / tensorsharp- / …）
+const ENGINE_DIR_PREFIXES: Record<Exclude<EngineKind, 'other'>, string> = {
+  llamacpp: 'llamacpp',
+  tensorsharp: 'tensorsharp',
+  turboquant: 'turboquant',
+  beellama: 'beellama',
+  sdcpp: 'sdcpp',
+  audiocpp: 'audiocpp',
+  basalt: 'basalt',
+  unsloth: 'unsloth',
+}
+/** 新安装时使用的后端目录名：<引擎名>-<版本>，其余（如 Bob）保持原名 */
+function backendDirName(version: string, assetName: string, kind?: EngineKind): string {
+  if (kind === 'other') return version
+  const n = assetName.toLowerCase()
+  const k: Exclude<EngineKind, 'other'> = kind ?? (
+    n.includes('tensorsharp') ? 'tensorsharp'
+    : n.includes('turboquant') ? 'turboquant'
+    : n.includes('beellama') ? 'beellama'
+    : n.includes('audiocpp') || n.includes('audio.cpp') ? 'audiocpp'
+    : n.startsWith('sd-') || n.includes('stable-diffusion') ? 'sdcpp'
+    : n.startsWith('basalt-') ? 'basalt'
+    : /^b\d{3,6}-.*app-/.test(version) ? 'unsloth'
+    : 'llamacpp'
+  )
+  return `${ENGINE_DIR_PREFIXES[k]}-${version}`
+}
 // 按可执行文件名 + 后端目录名推断后端引擎类型：
 // TensorSharp.Server.Host.exe → 'tensorsharp'；llama.cpp 分支（目录名含 turboquant / beellama）→ 对应分支；
 // sd-server/sd-cli → 'sdcpp'；audiocpp_server/cli 或目录名含 audiocpp → 'audiocpp'；llama.cpp 系列 → 'llamacpp'
-function detectEngineKind(exe: string | null, dirHint = '', kindHint?: EngineKind): EngineKind {
+function detectEngineKind(exe: string | null, dirHint = '', kindHint?: EngineKind, dirPath?: string): EngineKind {
   // 安装时由渲染层按仓库显式指定：unsloth 的仓库名与 exe 都和官方 llama.cpp 相同，
   // 版本目录名也不含 unsloth，只能靠显式类型避免被误判成 llamacpp
   if (kindHint && kindHint !== 'other') return kindHint
+  // 目录内标记优先于名字推断（重启 / 重扫 / 注册表损坏后仍能认出 unsloth）
+  if (dirPath) {
+    const marked = readEngineKindMarker(dirPath)
+    if (marked) return marked
+  }
   const n = basename(exe ?? '').toLowerCase()
   const dir = dirHint.toLowerCase()
+  // 目录名以引擎名开头时优先按前缀识别（兼容无 .engine-kind 标记的旧/重命名目录）
+  for (const [prefix, kind] of Object.entries(ENGINE_DIR_PREFIXES)) {
+    if (new RegExp(`(^|[\\\\/])${prefix}-`).test(dir)) return kind as EngineKind
+  }
   if (n.includes('tensorsharp')) return 'tensorsharp'
   // basalt 主程序在 bin/ 下，名为 basalt（Windows 为 basalt.exe）
   if (n === 'basalt' || n === 'basalt.exe' || dir.includes('basalt')) return 'basalt'
   // llama.cpp 分支的后端目录名来自发布资产（如 turboquant-plus-tqp-v… / beellama-v0.4.2-…）
   if (dir.includes('turboquant')) return 'turboquant'
   if (dir.includes('beellama')) return 'beellama'
+  // unsloth 版本目录名 = tag + 资产名：b13729-mix-2232914-app-b13729-...-windows-x64-cuda13-portable
+  // （旧资产为 b12588-app-windows-...）；以构建号开头并带 -app- 资产前缀，与官方 llama.cpp 的 b4379-llama-b4379-bin-… 区分
+  if (/^b\d{3,6}-.*app-/.test(dir)) return 'unsloth'
   if (SD_CPP_EXE_NAMES.has(n) || n.startsWith('sd-')) return 'sdcpp'
   if (AUDIO_CPP_EXE_NAMES.has(n) || n.includes('audiocpp')) return 'audiocpp'
   if (LLAMA_CPP_EXE_NAMES.has(n)) return 'llamacpp'
   return 'other'
+}
+// 合并「历史注册表类型」与「当前目录重新推断结果」：
+// 更具体的推断（非 other / 非泛化的 llamacpp）优先用于纠正旧误判；
+// 推断只得到 llamacpp/other 时保留已有显式类型（如安装时写入但尚无标记文件的 unsloth）
+function refineEngineKind(current: EngineKind | undefined, exe: string | null, dirName: string, dirPath: string): EngineKind {
+  const detected = detectEngineKind(exe, dirName, undefined, dirPath)
+  if (detected !== 'other' && detected !== 'llamacpp') return detected
+  if (current && current !== 'other') return current
+  return detected
 }
 const APP_ROOT = app.isPackaged ? join(app.getPath('userData')) : join(process.cwd())
 const MODELS_DIR = join(APP_ROOT, 'models')
@@ -466,9 +527,9 @@ initTokenLedger(CHAT_STATE_DIR)
 // 启动时封存超出保留窗口的月份（应用可能隔月才被打开，封存必须在读取之前完成）
 sealOldMonths()
 // 参数集由用户在参数设置里手动切换（paramSet），不自动识别引擎：
-// 'tensorsharp' → commands-tensorsharp.json，'turboquant' → commands-turboquant.json，
+// 'llamacpp' → commands-llamacpp.json，'tensorsharp' → commands-tensorsharp.json，'turboquant' → commands-turboquant.json，
 // 'beellama' → commands-beellama.json，'sdcpp' → commands-sdcpp.json，
-// 'basalt' → commands-basalt.json，'unsloth' → commands-unsloth.json，其余 → commands.json
+// 'basalt' → commands-basalt.json，'unsloth' → commands-unsloth.json，其余 → commands-llamacpp.json
 function commandsFileName(paramSet: EngineKind): string {
   switch (paramSet) {
     case 'tensorsharp': return 'commands-tensorsharp.json'
@@ -478,7 +539,7 @@ function commandsFileName(paramSet: EngineKind): string {
     case 'audiocpp': return 'commands-audiocpp.json'
     case 'basalt': return 'commands-basalt.json'
     case 'unsloth': return 'commands-unsloth.json'
-    default: return 'commands.json'
+    default: return 'commands-llamacpp.json'
   }
 }
 function schemaResourcePaths(paramSet: EngineKind): string[] {
@@ -529,7 +590,7 @@ function isAllowedAudioPath(p: string): boolean {
   if (!p || typeof p !== 'string' || !existsSync(p)) return false
   return /\.(wav|mp3|flac|ogg|m4a)$/i.test(p)
 }
-// 下面的代码实现了一个简单的命令行参数验证机制，确保只有在 commands.json 中定义的参数才会被传递给后端执行的模型运行命令。这有助于防止恶意用户通过 IPC 传递危险的参数来执行未授权的操作。
+// 下面的代码实现了一个简单的命令行参数验证机制，确保只有在 commands-llamacpp.json 中定义的参数才会被传递给后端执行的模型运行命令。这有助于防止恶意用户通过 IPC 传递危险的参数来执行未授权的操作。
 const schemaCache = new Map<string, { mtimeMs: number; allowed: Set<string>; boolean: Set<string> }>()
 // 加载后端的参数白名单：先读后端目录内用户保存的专属参数文件，再回退到 resources/ 下对应参数集的文件
 function loadSchemaArgs(backendPath: string, paramSet: EngineKind = 'llamacpp'): { allowed: Set<string>; boolean: Set<string> } {
@@ -2153,7 +2214,7 @@ export function registerIpcHandlers(): void {
     exe: string | null
     kind?: EngineKind
   }): Promise<void> {
-    const kind = input.kind ?? detectEngineKind(input.exe, input.name)
+    const kind = input.kind ?? detectEngineKind(input.exe, input.name, undefined, input.basePath)
     const exePath = input.exe ? join(input.basePath, input.exe) : null
     const commandsPath = join(input.basePath, commandsFileName(kind))
 
@@ -2234,7 +2295,7 @@ export function registerIpcHandlers(): void {
             const found = await findBackendExecutable(b.path)
             if (found) {
               const exeStat = await fsPromises.stat(join(b.path, found))
-              changed.push({ ...b, exe: found, kind: detectEngineKind(found, b.name), rootMtimeMs: rootStat.mtimeMs, exeMtimeMs: exeStat.mtimeMs, exeSize: exeStat.size })
+              changed.push({ ...b, exe: found, kind: refineEngineKind(b.kind, found, b.name, b.path), rootMtimeMs: rootStat.mtimeMs, exeMtimeMs: exeStat.mtimeMs, exeSize: exeStat.size })
             }
             // 找不到就丢弃这条记录
           } catch { /* 目录不可访问，丢弃 */ }
@@ -2246,7 +2307,7 @@ export function registerIpcHandlers(): void {
           const basePath = join(BACKEND_DIR, name)
           const exe = await findBackendExecutable(basePath)
           if (!exe) continue
-          const kind = detectEngineKind(exe, name)
+          const kind = detectEngineKind(exe, name, undefined, basePath)
           const commandsPath = join(basePath, commandsFileName(kind))
           let rootStat: import('fs').Stats | null = null
           let exeStat: import('fs').Stats | null = null
@@ -2303,10 +2364,12 @@ export function registerIpcHandlers(): void {
       entries.filter(d => d.isDirectory()).map(async (d) => {
         const basePath = join(BACKEND_DIR, d.name)
         const exe = await findBackendExecutable(basePath)
-        // llama.cpp 分支（turboquant / beellama）与 llama.cpp 同名 exe，需结合目录名识别
-        const kind = detectEngineKind(exe, d.name)
+        // llama.cpp 分支（turboquant / beellama）与 llama.cpp 同名 exe，需结合目录名识别；
+        // unsloth 靠目录内 .engine-kind 标记 / 目录名兜底，并保留已有注册表类型避免重扫降级
+        const prevKind = backendRegistryCache?.backends.find(b => b.name === d.name)?.kind
+        const kind = refineEngineKind(prevKind, exe, d.name, basePath)
         // 参数集不同，自定义参数文件名也不同：TensorSharp → commands-tensorsharp.json，
-        // llama.cpp 分支 → 各自专属文件，其他 → commands.json
+        // llama.cpp 分支 → 各自专属文件，其他 → commands-llamacpp.json
         const commandsPath = join(BACKEND_DIR, d.name, commandsFileName(kind))
         return {
           name: d.name,
@@ -2343,10 +2406,20 @@ export function registerIpcHandlers(): void {
     try { unlinkSync(BACKEND_REGISTRY_FILE) } catch { /* ignore */ }
     try { unlinkSync(join(app.getPath('userData'), 'backend-scan-cache.json')) } catch { /* ignore */ }
   }
+  // 修正历史注册表里的引擎类型误判（如 unsloth 被记成 llamacpp）：目录内标记 / 目录名可识别时以推断为准
+  function repairBackendKinds(reg: BackendRegistry): boolean {
+    let changed = false
+    for (const b of reg.backends) {
+      const kind = refineEngineKind(b.kind, b.exe, b.name, b.path)
+      if (kind !== b.kind) { b.kind = kind; changed = true }
+    }
+    return changed
+  }
   ipcMain.handle('list-backends', async () => {
     // 正常启动路径：读注册表即时返回，绝不等待任何文件系统扫描。
     if (!backendRegistryCache) backendRegistryCache = loadBackendRegistryDisk()
     if (backendRegistryCache) {
+      if (repairBackendKinds(backendRegistryCache)) void saveBackendRegistry()
       logBackendIndex('registry', { count: backendRegistryCache.backends.length })
       void scheduleBackendRevalidate()
       return backendRegistryCache.backends
@@ -2832,7 +2905,7 @@ export function registerIpcHandlers(): void {
   })
 
   // ── 提示词预设（resources/ 下的 JSON 文件，正向/反向各一份，用户可直接编辑）──
-  // 结构与 commands.json 一致：dev 指向项目 resources/ 目录，打包后回退到 process.resourcesPath
+  // 结构与 commands-llamacpp.json 一致：dev 指向项目 resources/ 目录，打包后回退到 process.resourcesPath
   interface ImagePresetItem { id: string; tag: string; cn: string; group: string }
   interface ImagePresetGroupJson { name?: unknown; presets?: unknown }
   function imagePresetFileName(slot: 'pos' | 'neg'): string {
@@ -3078,7 +3151,7 @@ export function registerIpcHandlers(): void {
       const safeArgs = validateArgs(opts.args, allowed, boolean)
       // TensorSharp 引擎（按实际可执行文件判断，与参数集无关）官方默认后端为 ggml_cpu（不自动探测 GPU）；
       // 本机存在 NVIDIA GPU 且用户未显式指定 --backend 时，自动注入 ggml_cuda
-      const kind = opts.kind ?? detectEngineKind(exeName, opts.backendPath)
+      const kind = opts.kind ?? detectEngineKind(exeName, opts.backendPath, undefined, opts.backendPath)
       if (kind === 'tensorsharp' && !safeArgs.includes('--backend') && hasNvidiaGpu()) {
         safeArgs.push('--backend', 'ggml_cuda')
       }
@@ -3918,7 +3991,8 @@ export function registerIpcHandlers(): void {
     }
     lastBackendDlOpts = { url: opts.url, version: opts.version, assetName: opts.assetName, digest: opts.digest, kind: opts.kind }
     const archivePath = join(app.getPath('temp'), opts.assetName)
-    const extractPath = join(BACKEND_DIR, opts.version)
+    // 安装目录以引擎名开头，方便在 backend/ 下直接区分各引擎
+    const extractPath = join(BACKEND_DIR, backendDirName(opts.version, opts.assetName, opts.kind))
     if (!isSafePath(BACKEND_DIR, extractPath)) return { success: false, error: '访问被拒绝' }
     // 解压先落到同卷的 staging 目录（避免跨盘 rename），全部校验通过后再原子替换正式版本目录；
     // 失败时只清理 staging，绝不误删已安装好的后端
@@ -4163,11 +4237,16 @@ export function registerIpcHandlers(): void {
       // 随后广播让列表无需重启即可刷新
       try {
         const exe = await findBackendExecutable(extractPath)
+        const installedKind = detectEngineKind(exe, opts.version, opts.kind, extractPath)
+        // 把安装时确定的引擎类型写进目录标记：注册表损坏 / 重扫 / 重启后仍能正确识别（unsloth 必需）
+        if (installedKind !== 'other') {
+          try { writeFileSync(join(extractPath, ENGINE_KIND_MARKER), installedKind, 'utf-8') } catch { /* 标记失败不影响使用 */ }
+        }
         await registerBackend({
           name: opts.version,
           basePath: extractPath,
           exe,
-          kind: detectEngineKind(exe, opts.version, opts.kind),
+          kind: installedKind,
         })
         if (backendRegistryCache) broadcastBackends(backendRegistryCache.backends)
       } catch (e) {
@@ -4863,80 +4942,6 @@ export function registerIpcHandlers(): void {
     return err
   })
   ipcMain.handle('get-paths', () => ({ models: MODELS_DIR, templates: TEMPLATES_DIR, backend: BACKEND_DIR, chats: CHATS_DIR, chatImages: join(CHAT_ASSETS_DIR, 'images'), chatPdfExports: join(CHAT_ASSETS_DIR, 'pdf_exports'), chatTemplates: CHAT_TEMPLATES_DIR }))
-  // 探测 URL 是否是 PDF（看 Content-Type，跟随重定向，只取前 2KB 头）
-  ipcMain.handle('browser-probe-pdf', async (_e, rawUrl: string) => {
-    const probeOnce = (u: string, depth: number): Promise<{ pdf: boolean; ok: boolean }> => new Promise((resolve) => {
-      let target: URL
-      try { target = new URL(u) } catch { resolve({ pdf: false, ok: false }); return }
-      if (target.protocol !== 'http:' && target.protocol !== 'https:') { resolve({ pdf: false, ok: false }); return }
-      const mod = target.protocol === 'https:' ? https : http
-      const req = mod.get(target.toString(), { headers: { 'User-Agent': 'Mozilla/5.0 llama-studio', Range: 'bytes=0-2047', Accept: 'application/pdf,*/*' }, timeout: 8000 }, (res) => {
-        const status = res.statusCode ?? 0
-        const loc = res.headers.location
-        res.resume()
-        if (status >= 300 && status < 400 && loc && depth < 5) {
-          try {
-            const next = new URL(loc, target).toString()
-            void probeOnce(next, depth + 1).then(resolve)
-          } catch { resolve({ pdf: false, ok: false }) }
-          req.destroy()
-          return
-        }
-        const ct = String(res.headers['content-type'] || '').toLowerCase()
-        req.destroy()
-        // ok=true 表示确实拿到了响应（非 PDF 也是明确答案）；ok=false 才让调用方退回路径启发
-        resolve({ pdf: ct.includes('application/pdf') || ct.includes('application/x-pdf'), ok: status > 0 })
-      })
-      req.on('error', () => resolve({ pdf: false, ok: false }))
-      req.on('timeout', () => { req.destroy(); resolve({ pdf: false, ok: false }) })
-    })
-    return await probeOnce(String(rawUrl || '').trim(), 0)
-  })
-  // 内置浏览器 PDF 预览：主进程抓取二进制（无 CORS 限制），返回 base64 给渲染层用 pdf.js 渲染
-  ipcMain.handle('browser-fetch-binary', async (_e, rawUrl: string) => {
-    const MAX_BYTES = 80 * 1024 * 1024
-    const fetchOnce = (u: string, depth: number): Promise<{ ok: boolean; contentType?: string; base64?: string; finalUrl?: string; error?: string }> =>
-      new Promise((resolve) => {
-        let target: URL
-        try { target = new URL(u) } catch { resolve({ ok: false, error: 'URL 非法' }); return }
-        if (target.protocol !== 'http:' && target.protocol !== 'https:') { resolve({ ok: false, error: '仅支持 http/https' }); return }
-        const mod = target.protocol === 'https:' ? https : http
-        const req = mod.get(target.toString(), { headers: { 'User-Agent': 'Mozilla/5.0 llama-studio', Accept: 'application/pdf,*/*' }, timeout: 30000 }, (res) => {
-          const status = res.statusCode ?? 0
-          const loc = res.headers.location
-          if (status >= 300 && status < 400 && loc && depth < 5) {
-            res.resume()
-            const next = new URL(loc, target).toString()
-            void fetchOnce(next, depth + 1).then(resolve)
-            return
-          }
-          if (status < 200 || status >= 300) {
-            res.resume()
-            resolve({ ok: false, error: `HTTP ${status}` })
-            return
-          }
-          const chunks: Buffer[] = []
-          let total = 0
-          res.on('data', (c: Buffer) => {
-            total += c.length
-            if (total > MAX_BYTES) { req.destroy(); resolve({ ok: false, error: '文件超过 80MB 上限' }); return }
-            chunks.push(c)
-          })
-          res.on('end', () => {
-            resolve({
-              ok: true,
-              contentType: String(res.headers['content-type'] || ''),
-              base64: Buffer.concat(chunks).toString('base64'),
-              finalUrl: target.toString(),
-            })
-          })
-          res.on('error', (err: Error) => resolve({ ok: false, error: err.message }))
-        })
-        req.on('error', (err) => resolve({ ok: false, error: err.message }))
-        req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: '请求超时' }) })
-      })
-    return fetchOnce(String(rawUrl || '').trim(), 0)
-  })
   ipcMain.handle('open-external', (_e, url: string) => {
     try {
       const parsed = new URL(url)
