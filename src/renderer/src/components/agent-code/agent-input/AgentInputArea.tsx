@@ -40,7 +40,8 @@ import { TOOL_METAS } from '../../../utils/tools'
 import { THINKING_LEVELS } from '../../../../../shared/types'
 import type { Attachment, CardState, ModelEndpoint, ThinkingLevel } from '../../../../../shared/types'
 import { useStore } from '../../../store/useStore'
-import { endpointOfCard, type ModelPickerGroup } from '../../../utils/endpoint'
+import { endpointOfCard, remoteOfCard, type ModelPickerGroup } from '../../../utils/endpoint'
+import { clampThinkingLevel } from '../../../../../shared/thinkingLevels'
 import { hasVisionProjector } from '../../../utils/modelCapabilities'
 import { useBubbleTip } from '../../useBubbleTip'
 import { usePopoverDismiss } from '../../../utils/usePopoverDismiss'
@@ -379,7 +380,7 @@ export function AgentInputArea({
   } = hintsDomain
   const { listening, micTranscribing, toggleListen } = mic
   const { active: rtActive, phase: rtPhase, toggle: toggleRealtime } = realtime
-  const { modelGroups, modelBtnRef, modelLabel, modelPickerOpen, modelPickerRef, handleModelAction, pickEndpointModel, pickSourceLogo, removeSourceLogo, logoMenu, logoMenuRef, toggleLogoMenu, pickModelLogo, removeModelLogo, setModelPickerOpen, thinkLevelMenuRef, thinkLevelOpen, setThinkLevelOpen, thinkingLevel, setThinkingLevel } = models
+  const { modelGroups, modelBtnRef, modelLabel, modelPickerOpen, modelPickerRef, handleModelAction, pickEndpointModel, pickSourceLogo, removeSourceLogo, logoMenu, logoMenuRef, toggleLogoMenu, pickModelLogo, removeModelLogo, setModelPickerOpen, thinkingLevel, setThinkingLevel } = models
   const { searchEnabled, searchProvider, searchMenuOpen, searchMenuRef, setSearchMenuOpen, applySearchChange } = search
   const { plainChat } = chatMode
   const { apiBaseUrl, curToolName, followUpQueueRef, handleSend, handleStop, loading, piReadyRef, prevQueueRef, queueInfo, setQueueInfo, runningCard, streamKind, streaming, thinkDone } = run
@@ -425,25 +426,84 @@ export function AgentInputArea({
   }, [plainChat, setFilePickerOpen])
   // ── 思考开关（输入框里的弹窗式开/关切换）──
   // 和右边的「思考程度」共用同一个档位状态：关 = off，开 = 回到上次的非 off 档（默认 medium）。
-  // 本地模型（llama.cpp）现在会把档位翻译成 chat_template_kwargs.enable_thinking（见主进程注册），
-  // 所以这里的开关是真正落到请求体上的，不是只改 UI。
+  // 本地模型（llama.cpp）会把档位翻译成 chat_template_kwargs：enable_thinking 开关，
+  // 模板支持 reasoning_effort 时再带档位映射值（见主进程注册），所以这里是真正落到请求体上的。
   const thinkOn = thinkingLevel !== 'off'
+  // ── 可用思考档位：按运行中本地模型的 /props 模板探测 ──
+  // 模板支持 reasoning_effort → 只显示真实档位（如 off/low/high）；只有 enable_thinking →
+  // 显示「关闭/开启思考」两档；探测失败或远程端点 → 回退全量档位。
+  const [availableLevels, setAvailableLevels] = useState<ThinkingLevel[]>(THINKING_LEVELS)
+  const thinkingLevelNowRef = useRef<ThinkingLevel>(thinkingLevel)
+  thinkingLevelNowRef.current = thinkingLevel
+  const localThinkingPort = runningCard && !remoteOfCard(runningCard, modelEndpoints) ? runningCard.template.serverPort : undefined
+  // 可用档位（off 之外）：0 个 = 不支持思考；1 个 = 仅开/关；≥2 个 = 真实档位
+  const levelChoices = availableLevels.filter(l => l !== 'off')
+  const canThink = levelChoices.length > 0
+  const hasLevels = levelChoices.length >= 2
+  const thinkStateLabel = !canThink || !thinkOn ? '关' : hasLevels ? thinkingLevel : '开'
   const lastThinkLevelRef = useRef<ThinkingLevel>(thinkingLevel === 'off' ? 'medium' : thinkingLevel)
   useEffect(() => {
     if (thinkingLevel !== 'off') lastThinkLevelRef.current = thinkingLevel
   }, [thinkingLevel])
-  /** 统一落档：先改本地状态，再同步给 pi 会话；被主进程 clamp 后回填真实生效档 */
+  /** 统一落档：先按可用档位收敛，再改本地状态并同步给 pi 会话；被主进程 clamp 后回填真实生效档 */
   const applyThinkLevel = async (level: ThinkingLevel) => {
-    setThinkingLevel(level)
+    const eff = clampThinkingLevel(level, availableLevels)
+    setThinkingLevel(eff)
     const cur = piReadyRef.current
     if (!cur.ready || !cur.sid) return
     try {
-      const res = await window.api.piAgent.setThinkingLevel(`pi-${cur.sid}`, level)
+      const res = await window.api.piAgent.setThinkingLevel(`pi-${cur.sid}`, eff)
       // 主进程按模型能力 clamp 后回传实际生效档（如 max/xhigh 无映射→high），
       // 回填后 UI 不再显示一个实际没生效的档位。
-      if (res?.level && res.level !== level) setThinkingLevel(res.level)
+      if (res?.level && res.level !== eff) setThinkingLevel(res.level)
     } catch { /* 非致命：档位下一轮才用，失败不挡发送 */ }
   }
+  const applyThinkLevelRef = useRef(applyThinkLevel)
+  applyThinkLevelRef.current = applyThinkLevel
+  // 运行模型变化时重探可用档位；当前档位不在可用集合内则收敛到最近档并同步会话。
+  // 模型刚启动时 llama-server 可能还没监听 /props：resolved=false 时每 500ms 重试，
+  // 避免「启动瞬间探测失败 → 永久回退全量档位」。
+  useEffect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (!localThinkingPort) {
+      setAvailableLevels(THINKING_LEVELS)
+      return
+    }
+    // preload 未随重启更新（旧窗口）时降级为全量档位，不抛错
+    const getLevels = window.api?.piAgent?.getThinkingLevels
+    if (typeof getLevels !== 'function') {
+      setAvailableLevels(THINKING_LEVELS)
+      return
+    }
+    let attempts = 0
+    const attempt = (): void => {
+      void getLevels.call(window.api.piAgent, localThinkingPort).then((r) => {
+        if (cancelled) return
+        if (r?.resolved === false && attempts < 60) {
+          attempts++
+          timer = setTimeout(attempt, 500)
+          return
+        }
+        const levels = r?.levels?.length ? r.levels : THINKING_LEVELS
+        setAvailableLevels(levels)
+        const cur = thinkingLevelNowRef.current
+        const eff = clampThinkingLevel(cur, levels)
+        if (eff !== cur) void applyThinkLevelRef.current(eff)
+      }).catch(() => {
+        if (cancelled) return
+        if (attempts < 60) {
+          attempts++
+          timer = setTimeout(attempt, 500)
+        } else {
+          setAvailableLevels(THINKING_LEVELS)
+        }
+      })
+    }
+    attempt()
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+    // 同端口换模型（重启另一张卡 / 重新启动）也要重探：卡片 id 与启动时刻一并作为依赖
+  }, [localThinkingPort, runningCard?.template.id, runningCard?.startedAt])
   // 「思考」也改成弹窗切换：点开选「开启 / 关闭」，不再直接点击就高亮切换。
   const [thinkMenuOpen, setThinkMenuOpen] = useState(false)
   const thinkMenuRef = useRef<HTMLDivElement>(null)
@@ -1002,82 +1062,77 @@ export function AgentInputArea({
                 </div>
               )}
             </div>
-            {/* 思考开关：改为与「思考程度」同款弹窗切换，点开选开启/关闭。
-                关 → off，开 → 回到上次的非 off 档。主进程按模型能力 clamp 后回填。 */}
+            {/* 思考（单一控件）：触发器显示当前状态/档位，菜单 = 关闭思考 + 可用档位。
+                · 有真实档位（≥2 个非 off 档）：列出各档位（如 low/high）；
+                · 仅开/关（只有 1 个非 off 档）：菜单为 开启思考 / 关闭思考；
+                · 模板无思考变量（仅 off）：按钮禁用并提示。 */}
             <div ref={thinkMenuRef} className={`chat-think-level chat-think-menu-anchor${thinkMenuOpen ? ' open' : ''}`}>
               <button
                 ref={thinkBtnRef}
                 type="button"
                 className="chat-think-level-trigger chat-think-toggle-trigger"
-                disabled={loading}
+                disabled={loading || !canThink}
                 aria-haspopup="listbox"
                 aria-expanded={thinkMenuOpen}
-                aria-label={`思考开关：${thinkOn ? '已开启' : '已关闭'}`}
+                aria-label={`思考：${thinkOn ? (hasLevels ? thinkingLevel : '已开启') : '已关闭'}`}
                 onClick={() => setThinkMenuOpen(v => !v)}
-                {...tip(thinkOn ? '思考已开 · 点击切换' : '思考已关 · 点击切换')}
+                {...tip(!canThink ? '当前模型不支持思考' : (thinkOn ? '思考已开 · 点击切换' : '思考已关 · 点击切换'))}
               >
                 <Brain size={13} />
                 <span className="chat-think-toggle-label">思考</span>
-                <span className="chat-think-toggle-state">{thinkOn ? '开' : '关'}</span>
+                <span className="chat-think-toggle-state">{thinkStateLabel}</span>
                 <ChevronDownIcon size={11} />
               </button>
-              {thinkMenuOpen && (
-                <ul className="chat-think-level-menu" role="listbox" aria-label="思考开关">
-                  <li
-                    className={`chat-think-level-item${thinkOn ? ' active' : ''}`}
-                    role="option"
-                    aria-selected={thinkOn}
-                    data-row
-                    tabIndex={0}
-                    onKeyDown={rovingKeyNav}
-                    onClick={() => { setThinkMenuOpen(false); void applyThinkLevel(lastThinkLevelRef.current) }}
-                  >开启思考</li>
-                  <li
-                    className={`chat-think-level-item${!thinkOn ? ' active' : ''}`}
-                    role="option"
-                    aria-selected={!thinkOn}
-                    data-row
-                    tabIndex={0}
-                    onKeyDown={rovingKeyNav}
-                    onClick={() => { setThinkMenuOpen(false); void applyThinkLevel('off') }}
-                  >关闭思考</li>
-                </ul>
-              )}
-            </div>
-            {/* 思考程度：两种模式都显示。聊天模式后台本就每次发送都下发思考程度
-                （useAgentLoop 里 setThinkingLevel 不分模式），这里放开 UI 让它可见可控；
-                模型不支持思考时主进程/SDK 自动 clamp，与编码模式行为一致。 */}
-            <div
-              ref={thinkLevelMenuRef}
-              className={`chat-think-level${thinkLevelOpen ? ' open' : ''}`}
-            >
-              <button
-                type="button"
-                className="chat-think-level-trigger"
-                disabled={loading}
-                aria-haspopup="listbox"
-                aria-expanded={thinkLevelOpen}
-                aria-label="思考程度"
-                onClick={() => setThinkLevelOpen(v => !v)}
-              >
-                <span className="chat-think-level-label">{thinkingLevel}</span>
-              </button>
-              {thinkLevelOpen && (
-                <ul className="chat-think-level-menu" role="listbox" aria-label="思考程度">
-                  {THINKING_LEVELS.map(l => (
-                    <li
-                      key={l}
-                      className={`chat-think-level-item${l === thinkingLevel ? ' active' : ''}`}
-                      role="option"
-                      aria-selected={l === thinkingLevel}
-                      data-row
-                      tabIndex={0}
-                      onKeyDown={rovingKeyNav}
-                      onClick={() => { setThinkLevelOpen(false); void applyThinkLevel(l) }}
-                    >
-                      {l}
-                    </li>
-                  ))}
+              {thinkMenuOpen && canThink && (
+                <ul className="chat-think-level-menu" role="listbox" aria-label="思考">
+                  {hasLevels ? (
+                    <>
+                      <li
+                        className={`chat-think-level-item${!thinkOn ? ' active' : ''}`}
+                        role="option"
+                        aria-selected={!thinkOn}
+                        data-row
+                        tabIndex={0}
+                        onKeyDown={rovingKeyNav}
+                        onClick={() => { setThinkMenuOpen(false); void applyThinkLevel('off') }}
+                      >关闭思考</li>
+                      {levelChoices.map(l => (
+                        <li
+                          key={l}
+                          className={`chat-think-level-item${l === thinkingLevel ? ' active' : ''}`}
+                          role="option"
+                          aria-selected={l === thinkingLevel}
+                          data-row
+                          tabIndex={0}
+                          onKeyDown={rovingKeyNav}
+                          onClick={() => { setThinkMenuOpen(false); void applyThinkLevel(l) }}
+                        >
+                          {l}
+                        </li>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <li
+                        className={`chat-think-level-item${thinkOn ? ' active' : ''}`}
+                        role="option"
+                        aria-selected={thinkOn}
+                        data-row
+                        tabIndex={0}
+                        onKeyDown={rovingKeyNav}
+                        onClick={() => { setThinkMenuOpen(false); void applyThinkLevel(lastThinkLevelRef.current) }}
+                      >开启思考</li>
+                      <li
+                        className={`chat-think-level-item${!thinkOn ? ' active' : ''}`}
+                        role="option"
+                        aria-selected={!thinkOn}
+                        data-row
+                        tabIndex={0}
+                        onKeyDown={rovingKeyNav}
+                        onClick={() => { setThinkMenuOpen(false); void applyThinkLevel('off') }}
+                      >关闭思考</li>
+                    </>
+                  )}
                 </ul>
               )}
             </div>

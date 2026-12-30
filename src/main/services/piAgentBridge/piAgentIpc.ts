@@ -10,6 +10,8 @@ import { piWorker, setPiWorkerWindow, registerBrowserNavigateBridge, resolveAsk,
 import { setActiveBrowserGuest, showBrowserPreview, captureBrowser } from '../agentBrowserService'
 import type { BrowserCaptureOptions, BrowserShowInput } from '../../../shared/browserPreview'
 import type { ThinkingLevel } from '../../../shared/types'
+import { THINKING_LEVELS } from '../../../shared/types'
+import { parseChatTemplateThinking } from '../../../shared/thinkingLevels'
 
 /** 注册 pi-agent IPC 通道。win 用于把会话事件/询问/审批推给 renderer。 */
 export function registerPiAgentIpc(win: BrowserWindow): void {
@@ -70,6 +72,32 @@ export function registerPiAgentIpc(win: BrowserWindow): void {
   ipcMain.handle('pi-agent-dispose', async (_e, sessionId: string) => {
     await piWorker.dispose(sessionId)
     return { success: true }
+  })
+
+  // 探测本地模型模板实际支持的思考档位（读 /props.chat_template）。
+  // resolved=false 表示服务尚未就绪/探测失败（渲染层会重试）；无端口（远程端点）视为已确定，回退全量。
+  ipcMain.handle('pi-agent-thinking-levels', async (_e, port?: number) => {
+    if (!port) return { levels: THINKING_LEVELS, resolved: true }
+    try {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 1500)
+      let tpl = ''
+      let ok = false
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/props`, { signal: ctrl.signal })
+        if (res.ok) {
+          const props = (await res.json()) as { chat_template?: unknown }
+          tpl = typeof props.chat_template === 'string' ? props.chat_template : ''
+          ok = true
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+      if (!ok || !tpl) return { levels: THINKING_LEVELS, resolved: false }
+      return { levels: parseChatTemplateThinking(tpl).levels, resolved: true }
+    } catch {
+      return { levels: THINKING_LEVELS, resolved: false }
+    }
   })
 
   // 动态设置会话级思考程度（发送前由 renderer 调用）；回传实际生效档供 UI 纠正

@@ -378,6 +378,7 @@ interface LlamaCppApi {
     browserCapture: (opts: { fullPage: boolean }) => Promise<{ ok: boolean; imageId?: string; mimeType?: 'image/png'; width?: number; height?: number; fullPage?: boolean; error?: string }>
     undo: (sessionId: string, toolCallId: string) => Promise<{ success: boolean; path?: string; error?: string }>
     setThinkingLevel: (sessionId: string, level: ThinkingLevel) => Promise<{ success: boolean; level?: ThinkingLevel }>
+    getThinkingLevels: (port?: number) => Promise<{ levels: ThinkingLevel[]; resolved?: boolean }>
     // ── 轨迹台账（事件流落盘的查询侧；read 支持 fromSeq 增量）──
     trajectoryList: () => Promise<Array<{ sessionId: string; bytes: number; mtimeMs: number }>>
     trajectoryRead: (sessionId: string, fromSeq: number) => Promise<{ entries: Array<{ seq: number; ts: number; type: string; src: 'flow' | 'assistant' | 'tool' | 'user' | 'system'; payload: unknown }>; nextSeq: number }>

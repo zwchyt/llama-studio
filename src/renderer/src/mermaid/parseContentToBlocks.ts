@@ -104,6 +104,11 @@ const sniffJsonChart = (code: string): 'echarts' | 'vegalite' | null => {
   */
 export function parseContentToBlocks(content: string, streaming = false): ContentBlock[] {
   if (!content) return []
+  // 流式且无任何围栏时：非 text 块只可能由围栏产生（裸 mermaid 流式一律不产出），
+  // 直接返回与原逐行累积完全等价的文本块（末尾补 '\n' 是原逻辑的行累积结果）。
+  if (streaming && !content.includes('```')) {
+    return content.trim() ? [{ kind: 'text', content: content + '\n' }] : []
+  }
 
   const lines = content.split('\n')
   const blocks: ContentBlock[] = []

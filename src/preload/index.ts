@@ -408,6 +408,7 @@ const fullApi = {
         { ok: true; base64: string; mimeType: string; bytes: number; path: string } | { ok: false; error: string }
       >,
     setThinkingLevel: (sessionId: string, level: ThinkingLevel) => ipcRenderer.invoke('pi-agent-set-thinking-level', sessionId, level),
+    getThinkingLevels: (port?: number) => ipcRenderer.invoke('pi-agent-thinking-levels', port) as Promise<{ levels: ThinkingLevel[]; resolved?: boolean }>,
     list: () => ipcRenderer.invoke('pi-agent-list'),
     onEvent: (cb: (sessionId: string, event: unknown) => void) => {
       ipcRenderer.removeAllListeners('pi-agent-event')

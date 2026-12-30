@@ -12,6 +12,7 @@ import { mkdirSync } from 'node:fs'
 import type { AgentSession, ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { RemoteEndpoint } from '../../../shared/types'
 import { guardContext } from '../../../shared/contextGuard'
+import { parseChatTemplateThinking, type EffortMap } from '../../../shared/thinkingLevels'
 
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
 
@@ -106,6 +107,31 @@ export function warmupPiBridge(agentDir: string): Promise<void> {
   return Promise.all([getPi(), getModelRuntime(agentDir)]).then(() => undefined)
 }
 
+
+/**
+ * 读取 llama-server 的 /props.chat_template，返回思考档位映射（解析见 shared/thinkingLevels）：
+ * 模板支持 reasoning_effort 时给出「档位 → 模板取值」映射；否则 undefined（只发 enable_thinking 开关）。
+ * 探测失败/超时一律 undefined，不阻塞会话创建。
+ */
+async function probeLocalReasoningEffort(port: number): Promise<EffortMap | undefined> {
+  try {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 1500)
+    let props: { chat_template?: unknown }
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/props`, { signal: ctrl.signal })
+      if (!res.ok) return undefined
+      props = (await res.json()) as { chat_template?: unknown }
+    } finally {
+      clearTimeout(timer)
+    }
+    const tpl = typeof props.chat_template === 'string' ? props.chat_template : ''
+    return tpl ? parseChatTemplateThinking(tpl).effortMap : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export async function createPiAgentBridge(options: PiAgentBridgeOptions): Promise<PiAgentBridge> {
   const { cwd, toolNames, customTools } = options
   const pi = await getPi()
@@ -135,6 +161,9 @@ export async function createPiAgentBridge(options: PiAgentBridgeOptions): Promis
   // stream_options.include_usage，否则 usage 缺失 → Token 记账失败）。
   // Anthropic 协议的 usage 本来就在 message_start / message_delta 里带回来，不该塞这个开关。
   const openAiStyle = !ep || ep.api !== 'anthropic-messages'
+  // 本地模型：探测模板是否支持 reasoning_effort（如 Spark 模板只认 high/low），
+  // 支持则把思考档位映射成模板取值随请求下发；不支持则保持只发 enable_thinking 开关。
+  const localEffortMap = !ep && port ? await probeLocalReasoningEffort(port) : undefined
   modelRuntime.registerProvider(providerId, {
     name: ep ? ep.baseUrl : 'Llama Studio (Local)',
     baseUrl: ep ? ep.baseUrl : `http://127.0.0.1:${port}/v1`,
@@ -151,12 +180,11 @@ export async function createPiAgentBridge(options: PiAgentBridgeOptions): Promis
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow,
         maxTokens: maxOutputTokens,
-        // 本地模型显式关掉 reasoning_effort：pi 的 detectCompat 对 localhost 默认认为支持，
-        // 会在请求体里带上档位名（llama.cpp 不认，个别严格后端直接 400）。远程端点保留默认，
-        // 免得误关掉真支持 effort 的服务。
-        // 思考开关走 llama.cpp 的每请求参数：thinkingFormat='chat-template' 让 pi 把档位翻译成
-        // chat_template_kwargs.enable_thinking（off → false，其余档 → true），模板自己决定收不收。
-        // 不用 reasoning_effort：那是 OpenAI 的字段，llama.cpp 只把它当模板变量名，语义对不上。
+        // 本地模型不走顶层 reasoning_effort 字段（llama.cpp 不认，个别严格后端直接 400），
+        // 思考控制统一走 chat_template_kwargs：enable_thinking 开关（off → false，其余 → true）；
+        // 模板声明了 reasoning_effort 变量时（探测见 probeLocalReasoningEffort），再按
+        // thinkingLevelMap 把档位映射成模板取值（thinking.effort）一起下发。
+        // 远程端点保留默认 compat，免得误关掉真支持 effort 的服务。
         ...(openAiStyle
           ? {
               compat: {
@@ -166,9 +194,13 @@ export async function createPiAgentBridge(options: PiAgentBridgeOptions): Promis
                   : {
                       supportsReasoningEffort: false,
                       thinkingFormat: 'chat-template' as const,
-                      chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' as const } },
+                      chatTemplateKwargs: {
+                        enable_thinking: { $var: 'thinking.enabled' as const },
+                        ...(localEffortMap ? { reasoning_effort: { $var: 'thinking.effort' as const } } : {}),
+                      },
                     }),
               },
+              ...(localEffortMap ? { thinkingLevelMap: localEffortMap } : {}),
             }
           : {}),
         ...(options.getExtraBody ? { samplingParams: options.getExtraBody() } : {})
@@ -211,9 +243,8 @@ export async function createPiAgentBridge(options: PiAgentBridgeOptions): Promis
     agentDir,
     model,
     modelRuntime,
-    // 本地模型：思考由模型自行输出 <think> 文本（content 通道）。会话初值给 off，
-    // 之后由渲染层按 UI 档位每轮 setThinkingLevel 覆盖；档位只落在 session 状态上，
-    // 不进请求体（见上面 compat.supportsReasoningEffort: false）。
+    // 本地模型：会话初值给 off，之后由渲染层按 UI 档位每轮 setThinkingLevel 覆盖；
+    // 请求体里体现为 chat_template_kwargs（enable_thinking 开关 + 模板支持时的 reasoning_effort）。
     thinkingLevel: 'off',
     resourceLoader,
     sessionManager,
