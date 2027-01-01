@@ -71,6 +71,7 @@ interface LlamaCppApi {
   runModel: (opts: { id: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; paramSet?: 'llamacpp' | 'tensorsharp' | 'turboquant' | 'beellama' | 'sdcpp' | 'audiocpp' | 'basalt' | 'unsloth'; kind?: 'llamacpp' | 'tensorsharp' | 'turboquant' | 'beellama' | 'sdcpp' | 'audiocpp' | 'basalt' | 'unsloth' }) => Promise<{ success: boolean; pid?: number; error?: string }>
   stopModel: (id: string) => Promise<{ success: boolean; detached?: boolean; error?: string }>
   probeEndpoint: (target: ProbeTarget) => Promise<EndpointProbe>
+  findFreePort: (startPort: number) => Promise<{ success: boolean; port?: number; error?: string }>
   attachEndpoint: (id: string, port: number) => Promise<EndpointAttachResult>
   detachEndpoint: (id: string) => Promise<{ success: boolean }>
   onModelError: (cb: (data: { id: string; error: string }) => void) => void

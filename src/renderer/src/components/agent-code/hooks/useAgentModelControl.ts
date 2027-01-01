@@ -14,6 +14,7 @@ import { useCallback } from 'react'
 import { useStore } from '../../../store/useStore'
 import { notify } from '../../../store/notificationStore'
 import { safeCall } from '../../../utils/safeCall'
+import { isFixedPortEngine, isPortConflictError, resolveFreePortRetry } from '../../../utils/modelStartRetry'
 import { playEvent } from '../../../utils/sound'
 import { endpointOfCard, probeTargetOf, remoteOfCard } from '../../../utils/endpoint'
 import type { CardState, ModelEndpoint, Template } from '../../../../../shared/types'
@@ -125,13 +126,42 @@ export function useAgentModelControl() {
       clearModelLogs(card.template.id)
       useStore.getState().setCardStatus(card.template.id, 'running', res.pid)
     } else {
-      useStore.getState().setCardStatus(card.template.id, 'error')
-      setTimeout(() => {
-        if (!useStore.getState().modelDiagnostics[card.template.id]) {
-          notify(`运行失败：${res.error}`, 'error')
-          playEvent('error')
+      // 端口冲突（或端口被占用）：自动换空闲端口重试一次，并回写模板端口
+      let recovered = false
+      const isFixedPort = isFixedPortEngine(card.template.paramSet, targetBackend.kind)
+      if (!isFixedPort && isPortConflictError(res.error)) {
+        const retry = await resolveFreePortRetry(port, args)
+        if (retry) {
+          const res2 = await safeCall(() => window.api.runModel({
+            id: card.template.id,
+            backendPath: targetBackend.path,
+            exe: targetBackend.exe!,
+            args: retry.args,
+            openBrowser: false,
+            port: retry.port,
+            paramSet: isBasalt ? 'basalt' : undefined,
+            kind: isBasalt ? 'basalt' : undefined
+          }), '启动模型失败')
+          if (res2?.success) {
+            recovered = true
+            clearModelLogs(card.template.id)
+            useStore.getState().setCardStatus(card.template.id, 'running', res2.pid)
+            const nextTpl = { ...card.template, serverPort: retry.port }
+            await safeCall(() => window.api.saveTemplate(nextTpl), '保存端口失败')
+            useStore.getState().updateCard(card.template.id, { serverPort: retry.port })
+            notify(`端口 ${port} 被占用，已自动改用 ${retry.port} 启动`, 'info')
+          }
         }
-      }, 400)
+      }
+      if (!recovered) {
+        useStore.getState().setCardStatus(card.template.id, 'error')
+        setTimeout(() => {
+          if (!useStore.getState().modelDiagnostics[card.template.id]) {
+            notify(`运行失败：${res.error}`, 'error')
+            playEvent('error')
+          }
+        }, 400)
+      }
     }
   }, [])
 

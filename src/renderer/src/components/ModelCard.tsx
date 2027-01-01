@@ -6,6 +6,7 @@ import { notify } from '../store/notificationStore'
 import { safeCall } from '../utils/safeCall'
 import { playEvent } from '../utils/sound'
 import { usePopoverDismiss } from '../utils/usePopoverDismiss'
+import { isFixedPortEngine, isPortConflictError, resolveFreePortRetry } from '../utils/modelStartRetry'
 import { ENGINE_LABELS, paramSetOf } from '../utils/engine'
 import { endpointOfCard, probeTargetOf, remoteOfCard } from '../utils/endpoint'
 import { PlayIcon, CircleStopIcon, SettingsIcon, EllipsisVerticalIcon, CopyIcon, TrashIcon, DownloadIcon, GlobeIcon, ServerIcon, TerminalIcon, CheckIcon, MessageSquareIcon, ImageIcon, ScanIcon, RefreshCwIcon, AudioLines } from '@animateicons/react/lucide'
@@ -275,15 +276,43 @@ export default function ModelCard({ card, style }: Props) {
         useStore.getState().setView('llama')
       }
     } else {
-      setCardStatus(card.template.id, 'error')
-      // 同步失败同样会收到 model-diagnosis 广播（主进程 run-model catch 分支），
-      // 延迟检查：诊断卡片存在则不再弹红色 toast，避免重复提示。
-      setTimeout(() => {
-        if (!useStore.getState().modelDiagnostics[card.template.id]) {
-          notify(`运行失败：${res.error}`, 'error')
-          playEvent('error')
+      // 端口冲突（或端口被占用）：自动换一个空闲端口重试一次（固定端口引擎除外）
+      let recovered = false
+      if (!isFixedPortEngine(paramSet, kind) && isPortConflictError(res.error)) {
+        const retry = await resolveFreePortRetry(port, args, paramSet === 'sdcpp' ? '--listen-port' : '--port')
+        if (retry) {
+          const res2 = await safeCall(() => window.api.runModel({
+            id: card.template.id,
+            backendPath,
+            exe,
+            args: retry.args,
+            openBrowser: false,
+            port: retry.port,
+            paramSet,
+            kind
+          }), '启动模型失败')
+          if (res2?.success) {
+            recovered = true
+            clearModelLogs(card.template.id)
+            setCardStatus(card.template.id, 'running', res2.pid)
+            const nextTpl = { ...card.template, serverPort: retry.port }
+            await safeCall(() => window.api.saveTemplate(nextTpl), '保存端口失败')
+            updateCard(card.template.id, { serverPort: retry.port })
+            notify(`端口 ${port} 被占用，已自动改用 ${retry.port} 启动`, 'info')
+          }
         }
-      }, 400)
+      }
+      if (!recovered) {
+        setCardStatus(card.template.id, 'error')
+        // 同步失败同样会收到 model-diagnosis 广播（主进程 run-model catch 分支），
+        // 延迟检查：诊断卡片存在则不再弹红色 toast，避免重复提示。
+        setTimeout(() => {
+          if (!useStore.getState().modelDiagnostics[card.template.id]) {
+            notify(`运行失败：${res.error}`, 'error')
+            playEvent('error')
+          }
+        }, 400)
+      }
     }
   }
   const handleDelete = useCallback(() => {

@@ -47,7 +47,10 @@ const READ_TOOL_NAMES = new Set(['Read', 'read'])
  * chars/4 会把中文内容低估 3-5 倍 —— 本项目的模型与对话都是中文的，用它当水位会
  * 系统性晚触发，等到发现时已经 400 了。
  */
-export function estimateTextTokens(text: string): number {
+export type TextTokenEstimator = (text: string) => number
+
+/** TS 参考实现（渲染进程始终使用；主进程/pi worker 可注入原生 Rust 实现，算法逐位一致） */
+export function estimateTextTokensTs(text: string): number {
   if (!text) return 0
   let ascii = 0
   let cjk = 0
@@ -58,6 +61,29 @@ export function estimateTextTokens(text: string): number {
     else ascii += 0.5
   }
   return Math.ceil(ascii * 0.3 + cjk * 1.6) + 2
+}
+
+let activeTextTokenEstimator: TextTokenEstimator = estimateTextTokensTs
+let estimatorBackend: 'rust' | 'ts' = 'ts'
+
+/** 注入原生估算实现（仅主进程/pi worker 调用；渲染层保持 TS 默认） */
+export function setTextTokenEstimator(fn: TextTokenEstimator, backend: 'rust' | 'ts' = 'rust'): void {
+  activeTextTokenEstimator = fn
+  estimatorBackend = backend
+}
+
+export function resetTextTokenEstimator(): void {
+  activeTextTokenEstimator = estimateTextTokensTs
+  estimatorBackend = 'ts'
+}
+
+export function getTextTokenEstimatorBackend(): 'rust' | 'ts' {
+  return estimatorBackend
+}
+
+/** 统一入口：默认 TS；注入后走原生（生产 pi worker 默认走 Rust，异常回退 TS） */
+export function estimateTextTokens(text: string): number {
+  return activeTextTokenEstimator(text)
 }
 
 /** 一条消息里的全部文本（字符串 content 与 text 块两种写法都要顾） */

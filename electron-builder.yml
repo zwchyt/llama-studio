@@ -17,6 +17,8 @@ files:
 nodeGypRebuild: false
 npmRebuild: false
 extraResources:
+  # resources/native/llama-studio-index.node 由 npm run build:native 在 Windows x64 上生成
+  # （package 脚本自动执行）；缺失时主进程自动回退 TS 实现。
   - from: resources
     to: resources
   # pi-agent utility process 宿主（ESM）。utilityProcess.fork 无法从 asar 内读文件，
@@ -26,10 +28,11 @@ extraResources:
   - from: assets/llama-studio-icon.png
     to: assets/llama-studio-icon.png
   # Ripgrep 工具的引擎二进制（运行时从 process.resourcesPath/bin/rg.exe 解析，见 ipc.ts resolveRgPath）。
-  # 注意：仅打包 Windows 二进制；下方 mac/linux target 为预留配置，未映射对应平台资源，
-  # 这些平台构建后 resolveRgPath 的非 win32 分支会回落 PATH 中的 rg。
+  # 仅打包 Windows 二进制；本项目只构建 Windows x64 目标。
   - from: node_modules/@vscode/ripgrep-win32-x64/bin
     to: bin
+# 仅支持 Windows x64：原生索引内核与 Ripgrep 二进制均按 win32-x64 构建打包，
+# package 脚本前置 build:native，非 Windows 平台不提供构建目标。
 win:
   target:
     - target: nsis
@@ -44,9 +47,3 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
-mac:
-  target: dmg
-  icon: assets/llama-studio-icon-1024.png
-linux:
-  target: AppImage
-  icon: assets/llama-studio-icon.png

@@ -1,6 +1,8 @@
 import { appendFileSync, readFileSync, unlinkSync, existsSync, mkdirSync, statSync, openSync, readSync, closeSync, readdirSync, writeFileSync, rmSync } from 'fs'
 import { join, dirname } from 'path'
 import type { TokenUsageEntry, TokenUsageRollupRow, TokenUsageLedger } from '../shared/types'
+import { getNativeIndexEngine } from './native/indexEngine'
+import { recordNativeFallback } from './services/nativeContract'
 
 /**
  * Token 记账簿（与聊天记录完全解耦的独立持久化），拆成「明细流水」与「聚合结果」两层：
@@ -104,7 +106,26 @@ function migrateLegacySingleFile(): void {
 }
 
 /** 启动恢复：只读最新分片尾部，重建 lastPromptByKey（避免重启后首个请求记成全量） */
+function monthOffsetMinutes(monthKey: string): number {
+  const [y, m] = monthKey.split('-').map(Number)
+  return -new Date(y || 1970, (m || 1) - 1, 15, 12).getTimezoneOffset()
+}
+
 function restoreLastPrompt(): void {
+  const engine = getNativeIndexEngine()
+  if (engine?.ledgerRestore) {
+    try {
+      for (const it of engine.ledgerRestore(ledgerDir)) {
+        lastPromptByKey.set(`${it.port}|${it.modelPath ?? ''}`, it.promptTokens)
+      }
+      return
+    } catch (err) {
+      console.warn('[tokenLedger] 原生恢复读取失败，回退 JS 实现：', err)
+      recordNativeFallback('ledger.restore', 'NATIVE_ERROR')
+    }
+  } else {
+    recordNativeFallback('ledger.restore', 'ENGINE_UNAVAILABLE')
+  }
   try {
     const months = listShardMonths()
     if (!months.length) return
@@ -177,6 +198,19 @@ export function sealOldMonths(now: number = Date.now()): void {
     const keep = retainedMonths(now)
     const stale = listShardMonths().filter(m => !keep.has(m))
     if (!stale.length) return
+    // 原生 Rust 封存（解析/校验/promptDelta 推导/聚合/原子写 rollup/清理残留分片）
+    const engine = getNativeIndexEngine()
+    if (engine?.ledgerSeal) {
+      try {
+        engine.ledgerSeal(ledgerDir, [...keep], stale.map(m => ({ month: m, offsetMin: monthOffsetMinutes(m) })))
+        return
+      } catch (err) {
+        console.warn('[tokenLedger] 原生封存失败，回退 JS 实现：', err)
+        recordNativeFallback('ledger.seal', 'NATIVE_ERROR')
+      }
+    } else {
+      recordNativeFallback('ledger.seal', 'ENGINE_UNAVAILABLE')
+    }
 
     const { sealedMonths, rows } = readRollup()
     const index = new Map<string, TokenUsageRollupRow>()
@@ -255,6 +289,37 @@ export function appendTokenUsage(entry: TokenUsageEntry): void {
 export function readTokenUsage(): TokenUsageLedger {
   if (!ledgerDir || !existsSync(ledgerDir)) return { entries: [], rollup: [] }
   const keep = retainedMonths(Date.now())
+  const engine = getNativeIndexEngine()
+  if (engine?.ledgerRead) {
+    try {
+      const r = engine.ledgerRead(ledgerDir, [...keep])
+      const entries: TokenUsageEntry[] = r.entries.map(e => ({
+        ts: e.ts,
+        port: e.port ?? 0,
+        ...(e.templateId != null ? { templateId: e.templateId } : {}),
+        modelPath: e.modelPath ?? null,
+        promptTokens: e.promptTokens ?? 0,
+        ...(e.promptDelta != null ? { promptDelta: e.promptDelta } : {}),
+        completionTokens: e.completionTokens ?? 0,
+      }))
+      const rollup: TokenUsageRollupRow[] = r.rollup.map(x => ({
+        date: x.date,
+        hour: x.hour,
+        port: x.port,
+        ...(x.templateId != null ? { templateId: x.templateId } : {}),
+        modelPath: x.modelPath ?? null,
+        requests: x.requests,
+        promptTokens: x.promptTokens,
+        completionTokens: x.completionTokens,
+      }))
+      return { entries, rollup }
+    } catch (err) {
+      console.warn('[tokenLedger] 原生读取失败，回退 JS 实现：', err)
+      recordNativeFallback('ledger.read', 'NATIVE_ERROR')
+    }
+  } else {
+    recordNativeFallback('ledger.read', 'ENGINE_UNAVAILABLE')
+  }
   const entries: TokenUsageEntry[] = []
   for (const mk of listShardMonths()) {
     if (!keep.has(mk)) continue
@@ -285,6 +350,19 @@ export function readTokenUsage(): TokenUsageLedger {
 
 export function clearTokenUsage(): void {
   if (!ledgerDir) return
+  const engine = getNativeIndexEngine()
+  if (engine?.ledgerClear) {
+    try {
+      engine.ledgerClear(ledgerDir)
+      lastPromptByKey.clear()
+      return
+    } catch (err) {
+      console.warn('[tokenLedger] 原生清理失败，回退 JS 实现：', err)
+      recordNativeFallback('ledger.clear', 'NATIVE_ERROR')
+    }
+  } else {
+    recordNativeFallback('ledger.clear', 'ENGINE_UNAVAILABLE')
+  }
   try {
     if (existsSync(ledgerDir)) {
       for (const f of readdirSync(ledgerDir)) {

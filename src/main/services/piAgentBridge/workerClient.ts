@@ -11,6 +11,7 @@ import { showBrowserPreview, setBrowserNavigateHandler } from '../agentBrowserSe
 import type { MainToolExecutors, AskUserQuestionInput } from './tools/mainTools'
 import type { BrowserNavigateCommand, BrowserShowResult } from '../../../shared/browserPreview'
 import type { ThinkingLevel } from '../../../shared/types'
+import { createEventCoalescer } from '../streamEvents'
 
 interface WorkerInbound { kind: string; id?: number; action?: string; args?: Record<string, unknown>; agentDir?: string; toolNames?: string[]; event?: Record<string, unknown>; ok?: boolean; value?: unknown }
 interface WorkerOutbound { kind: string; id?: number; sessionId?: string; event?: unknown; ok?: boolean; value?: unknown; level?: 'log' | 'warn' | 'error'; args?: unknown[]; name?: string; message?: string }
@@ -143,17 +144,16 @@ function failPendingBrowsers(): void {
  * 「参数生成中→完整」「思考闭合补发」等边界语义不受合并影响。
  */
 const DELTA_FLUSH_MS = 24
-let textDeltaBuf = ''
-let thinkDeltaBuf = ''
-/** toolcall_delta 的参数快照（只留最新一帧）。pi 在流式期间已经把半截 JSON 尽力解析成
- *  arguments 对象放进 partial，这里截成 {id,name,args} 合帧转发，让待办卡片能在参数生成
- *  过程中逐条上屏，而不是干等 toolcall_end（整段参数可能有几百 token）。 */
-let toolArgsBuf: { id: string; name: string; args: string } | null = null
+/** 合帧缓冲（原生 Rust EventCoalescer，JS 回退）：固定顺序 text→thinking→toolArgs→toolStat，
+ *  pendingBytes 超阈值立即 flush（背压：提前交付而非无界堆积），快照覆盖计入丢弃统计。 */
+const coalescer = createEventCoalescer()
+/** 同窗口内 toolStat 去重键（flush 后清空，与原 toolStatBuf 语义一致） */
+let pendingToolStatKey = ''
+const DELTA_FLUSH_BYTES = 256 * 1024
 /** 参数快照体积上限：Write/Edit 的整文件内容远超此量，逐 token 转发没有意义，直接跳过 */
 const TOOL_ARGS_MAX_CHARS = 8000
 /** Write/Edit 的流式改动统计：主进程只数换行，每帧只回传两个数（整份内容过 IPC 会拖渲染层），
  *  精确的 +N -M 仍由渲染层在 toolcall_end 拿到完整参数后用 LCS 覆盖。 */
-let toolStatBuf: { id: string; name: string; added: number; removed: number } | null = null
 const lineCountOf = (s: unknown): number => (typeof s === 'string' && s.length > 0 ? s.split('\n').length : 0)
 
 function editStreamStat(name: string, args: Record<string, unknown>): { added: number; removed: number } | null {
@@ -230,47 +230,56 @@ function sendDeltaEvent(sessionId: string, event: unknown): void {
 
 function flushDeltas(): void {
   deltaFlushTimer = null
-  if (textDeltaBuf) {
-    sendDeltaEvent(deltaSid, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: textDeltaBuf } })
-    textDeltaBuf = ''
+  pendingToolStatKey = ''
+  const frames = coalescer.drain()
+  if (frames.length === 0) return
+  const sid = deltaSid
+  for (const f of frames) {
+    if (f.kind === 'text') {
+      sendDeltaEvent(sid, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: f.text } })
+    } else if (f.kind === 'thinking') {
+      sendDeltaEvent(sid, { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: f.text } })
+    } else if (f.kind === 'tool_args') {
+      try { sendDeltaEvent(sid, { type: 'toolcall_args', ...JSON.parse(f.text) }) } catch { /* ignore */ }
+    } else if (f.kind === 'tool_stat') {
+      try { sendDeltaEvent(sid, { type: 'toolcall_stat', ...JSON.parse(f.text) }) } catch { /* ignore */ }
+    }
   }
-  if (thinkDeltaBuf) {
-    sendDeltaEvent(deltaSid, { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: thinkDeltaBuf } })
-    thinkDeltaBuf = ''
+}
+
+/** 合帧调度 + 背压：待发送字节超过阈值时立即 flush（不等 24ms 窗口） */
+function scheduleDeltaFlush(): void {
+  if (coalescer.pendingBytes() > DELTA_FLUSH_BYTES) {
+    if (deltaFlushTimer) { clearTimeout(deltaFlushTimer); deltaFlushTimer = null }
+    flushDeltas()
+    return
   }
-  if (toolArgsBuf) {
-    sendDeltaEvent(deltaSid, { type: 'toolcall_args', ...toolArgsBuf })
-    toolArgsBuf = null
-  }
-  if (toolStatBuf) {
-    sendDeltaEvent(deltaSid, { type: 'toolcall_stat', ...toolStatBuf })
-    toolStatBuf = null
-  }
+  if (!deltaFlushTimer) deltaFlushTimer = setTimeout(flushDeltas, DELTA_FLUSH_MS)
 }
 
 function queueDelta(sessionId: string, kind: 'text' | 'thinking', delta: string): void {
   // 跨会话防御：换了会话（旧会话缓冲未冲刷）先冲掉，避免增量串会话
   if (deltaFlushTimer && sessionId !== deltaSid) flushDeltas()
   deltaSid = sessionId
-  if (kind === 'text') textDeltaBuf += delta
-  else thinkDeltaBuf += delta
-  if (!deltaFlushTimer) deltaFlushTimer = setTimeout(flushDeltas, DELTA_FLUSH_MS)
+  if (kind === 'text') coalescer.pushText(delta)
+  else coalescer.pushThinking(delta)
+  scheduleDeltaFlush()
 }
 
 /** 参数快照同窗合帧：只保留最新一帧（半截 JSON 的旧快照没有回放价值） */
 function queueToolArgs(sessionId: string, snap: { id: string; name: string; args: string }): void {
   if (deltaFlushTimer && sessionId !== deltaSid) flushDeltas()
   deltaSid = sessionId
-  toolArgsBuf = snap
-  if (!deltaFlushTimer) deltaFlushTimer = setTimeout(flushDeltas, DELTA_FLUSH_MS)
+  coalescer.setToolArgs(JSON.stringify(snap))
+  scheduleDeltaFlush()
 }
 
 /** 改动统计同窗合帧：只留最新一帧，且调用方已保证只在数值变化时才入队 */
 function queueToolStat(sessionId: string, snap: { id: string; name: string; added: number; removed: number }): void {
   if (deltaFlushTimer && sessionId !== deltaSid) flushDeltas()
   deltaSid = sessionId
-  toolStatBuf = snap
-  if (!deltaFlushTimer) deltaFlushTimer = setTimeout(flushDeltas, DELTA_FLUSH_MS)
+  coalescer.setToolStat(JSON.stringify(snap))
+  scheduleDeltaFlush()
 }
 
 /** ? worker ? pi ?????? renderer??????????? piAgentIpc.push ???? */
@@ -302,7 +311,9 @@ function pushEvent(sessionId: string, event: unknown): void {
         // 文件改动工具：统计数字照发（只数换行，极轻量），让卡片头部 +N −M 从头就在；
         // 数值没变就不入队，避免无意义的帧。
         const stat = editStreamStat(block.name, blockArgs)
-        if (stat && (!toolStatBuf || toolStatBuf.added !== stat.added || toolStatBuf.removed !== stat.removed)) {
+        const statKey = stat ? `${stat.added}:${stat.removed}` : ''
+        if (stat && statKey !== pendingToolStatKey) {
+          pendingToolStatKey = statKey
           queueToolStat(sessionId, { id: block.id || '', name: block.name, ...stat })
         }
         // 额外转发参数正文快照：渲染层据此在参数生成期间就渲染实时预览，

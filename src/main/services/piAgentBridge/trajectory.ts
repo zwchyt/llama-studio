@@ -9,6 +9,8 @@
 // 读文件末行续号。本模块不依赖 Electron：根目录由 IPC 层注入（保持 manager 可独立测试）。
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { getNativeIndexEngine } from '../../native/indexEngine'
+import { recordNativeFallback } from '../nativeContract'
 
 export type TrajectorySrc = 'flow' | 'assistant' | 'tool' | 'user' | 'system' | 'llm'
 
@@ -265,9 +267,25 @@ function slimMessageUpdate(event: Record<string, unknown>): unknown {
   return { assistantMessageEvent: { type: ame?.type, deltaLen } }
 }
 
+let trajFallbackWarned = false
+
 function appendEntry(sessionId: string, entry: Omit<TrajectoryEntry, 'seq'>): void {
   if (!isValidId(sessionId)) return
   try {
+    const seq = nextSeq(sessionId)
+    const line = JSON.stringify({ ...entry, seq }) + '\n'
+    // 优先走原生 Rust 异步写线程（O_APPEND 直写 + 字节轮转），不再逐事件同步写盘阻塞主线程
+    const native = getNativeIndexEngine()
+    if (native?.trajAppend) {
+      try {
+        native.trajAppend(trajDir(), sessionId, line, MAX_BYTES)
+        return
+      } catch (err) {
+        // 禁止静默丢行：原生异常时降级为原同步写盘
+        if (!trajFallbackWarned) { trajFallbackWarned = true; console.warn('[trajectory] 原生写入异常，降级同步写：', err) }
+        recordNativeFallback('trajectory.append', 'NATIVE_ERROR')
+      }
+    }
     const file = fileFor(sessionId)
     if (!existsSync(file)) mkdirSync(join(trajDir(), 'trajectory'), { recursive: true })
     try {
@@ -275,8 +293,7 @@ function appendEntry(sessionId: string, entry: Omit<TrajectoryEntry, 'seq'>): vo
     } catch {
       /* 轮转失败则直接追加 */
     }
-    const seq = nextSeq(sessionId)
-    writeFileSync(file, JSON.stringify({ ...entry, seq }) + '\n', { flag: 'a' })
+    writeFileSync(file, line, { flag: 'a' })
   } catch {
     /* 落盘失败静默：轨迹是旁路观测，绝不影响主事件流 */
   }

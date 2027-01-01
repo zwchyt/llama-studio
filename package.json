@@ -1,6 +1,6 @@
 {
   "name": "llama-studio",
-  "version": "1.0.290",
+  "version": "1.0.291",
   "description": "llama-studio — a GUI for llama.cpp",
   "author": "llama-studio",
   "main": "out/main/index.js",
@@ -10,11 +10,13 @@
   },
   "scripts": {
     "build:pi-worker": "node scripts/build-pi-worker.mjs",
+    "build:native": "node scripts/build-native.mjs",
     "dev": "electron-vite dev --logLevel silent",
     "build": "node scripts/build-filtered.js",
     "preview": "electron-vite preview --logLevel silent",
-    "package": "electron-vite build && electron-builder --publish never",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+    "package": "node scripts/build-native.mjs && electron-vite build && electron-builder --publish never",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test:native": "node scripts/run-native-tests.mjs"
   },
   "trustedDependencies": [
     "electron"

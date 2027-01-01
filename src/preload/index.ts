@@ -54,6 +54,7 @@ const fullApi = {
   // probe 只读（本机端口或远程 URL 二选一）；attach 只对本机端口有意义（把端口登记进
   // 主进程运行表，指标采集与 Token 记账才不断链），远程卡不 attach。
   probeEndpoint: (target: ProbeTarget) => ipcRenderer.invoke('probe-endpoint', target),
+  findFreePort: (startPort: number) => ipcRenderer.invoke('find-free-port', startPort) as Promise<{ success: boolean; port?: number; error?: string }>,
   attachEndpoint: (id: string, port: number) => ipcRenderer.invoke('attach-endpoint', id, port),
   detachEndpoint: (id: string) => ipcRenderer.invoke('detach-endpoint', id),
   onModelError: (cb: (data: { id: string; error: string }) => void) => {

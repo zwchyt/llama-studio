@@ -15,10 +15,16 @@ import { join, resolve, sep } from 'path'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, unlinkSync, statSync, rmSync } from 'fs'
 import { randomUUID } from 'crypto'
 import type { KnowledgeBaseMeta, KnowledgeHit } from '../../shared/types'
-import { tokenize } from './retrievalService'
+import { tokenize, chunkText, deriveChunkTitle } from './textCore'
+import { getNativeIndexEngine, type NativeKbIndex } from '../native/indexEngine'
+import { buildKbIndexTs, searchKbTs, type KbChunkInput, type KbIndexTs } from './kbIndexTs'
+import { recordNativeFallback } from './nativeContract'
+import type { KnowledgeChunkOptions } from './textCore'
+export { deriveChunkTitle }
+export type { KnowledgeChunkOptions }
 // 排序与剪枝策略放在共享模块：工具侧的跨库合并要用同一份实现（避免两处漂移）
 import {
-  RELATIVE_NOISE_RATIO, MIN_HIT_SCORE, mergeKbHits,
+  mergeKbHits,
   KNOWLEDGE_LIST_TOOL_NAME, KNOWLEDGE_OVERVIEW_TOOL_NAME,
   KNOWLEDGE_SEARCH_TOOL_NAME, KNOWLEDGE_READ_TOOL_NAME,
   KNOWLEDGE_TOOL_TOP_K_DEFAULT as TOOL_TOP_K_DEFAULT,
@@ -30,87 +36,9 @@ import {
 } from '../../shared/tools/knowledgeSpecs'
 
 // ── 分块参数 ──
-const CHUNK_TARGET = 1000       // 单块目标字符数
-const CHUNK_MAX_COUNT = 2000    // 单文档块数上限
 const DOC_TEXT_CAP = 4 * 1024 * 1024 // 单文档文本上限（4MB）
-// ── 检索参数 ──
-const BM25_K1 = 1.2
-const BM25_B = 0.75
-// 参与打分的查询词数上限。长查询（用户整句 / 整段）会同时从两个方向拖垮检索：
-//   1) 稀释——低 idf 的词（如何/应该/什么）几乎每块都命中，贡献的是小分却把所有块的
-//      分数一起抬高，真正相关的块拉不开差距，下方 bestScore × 0.15 的剪枝随之失效；
-//      中文更甚：tokenize 对中文是逐字二元组，长句会切出大量跨词边界的假词
-//      （「如何配置」→「何配」「置知」），噪声随句长增长。
-//   2) 覆盖率——coverage = matchedIdf / 查询词 idf 之和，词越多分母越大，几个词没命中
-//      就跌破 LOW_CONFIDENCE_COVERAGE，明明找到了对的块却被标低置信。
-// 把词集收敛到有界规模可同时解决两者。取 12：关键词式查询（几个词 / 中文几个二元组）
-// 远达不到这个数，整句问题必然触发；而 BM25 里十来个高 idf 词之后再加的多是噪声。
-const QUERY_TERM_KEEP = 12
-// 低置信时回给模型的「建议关键词」个数：从库内真实存在的查询词里按 idf 取前几个。
-// 目的是把「建议换个更具体的词重搜」变成「建议改用这些词重搜」——否则模型只能自己猜。
-const SUGGEST_TERM_COUNT = 4
-// 与工具 spec（knowledgeSpecs.createKnowledgeSearchSpec）声明一致：缺省 8 条目录，上限 12
 const QUERY_LIMIT_DEFAULT = 8
 const QUERY_LIMIT_MAX = 12
-const LOW_CONFIDENCE_SCORE = 3.0
-const LOW_CONFIDENCE_COVERAGE = 0.4
-// 查询词平均 idf 低于此值即视为「这批词没有区分度」：idf < 0.5 约等于该词出现在 60% 以上的块里。
-// 此时 MIN_HIT_SCORE 这个绝对下限会误杀——全库得分都低是因为词太常见，不是内容不相关。
-// 实测：拿文档名本身当查询（「Mermaid 渲染格式」）在对应库里 0 命中，原因见 search() 里的判据注释。
-const LOW_IDF_AVG = 0.5
-// 排序优势判据：top 分是第二名的多少倍以上，就认为本次检索有明确区分度。
-// 为什么需要它：上面两个阈值都是「绝对量」，单独用会误判——coverage 尤其明显，
-// 查询词一多，命中再准也匹配不全所有词，coverage 天然偏低，于是「top 15、第二名 3.5、
-// 第三名 0.5」这种一眼就能看出答案的结果也会被标成低置信。
-// 排序优势可以推翻绝对判据：比值够大说明「top 明显优于其余」，这正是我们要的把握度。
-const DOMINANT_MARGIN = 2.0
-// 但比值大本身不代表可信：所有分数都极低时（0.5 vs 0.1 = 5 倍）那只是噪声里的相对高低。
-// 因此只有 top 分达到这个下限，排序优势才算数。
-const DOMINANT_MIN_SCORE = 1.0
-// 每条命中回带的「命中词」上限（按 idf 降序取前几个）。
-// 用途：界面要能说明「为什么这条会被搜出来」——检索走的是词/二元组匹配，
-// 块可能只命中其中一两个词，只靠整条查询串做高亮会一个都匹配不到。
-const MATCHED_TERM_KEEP = 8
-
-// ── 词序（短语邻接）加权 ──
-// BM25 是词袋模型：词与词之间没有顺序概念。「git commit --amend -m」和
-// 「commit branch / commit merge / commit checkout...」（Mermaid gitGraph 语法示例）
-// 在它眼里都是「git×N commit×M」——实测前者只拿到 5.09，后者靠 commit 出现 9 次拿到 10.59。
-// 旧实现只在块「逐字包含完整查询串」时给一个定值 ×2.5，两个问题：
-//   1) 全有全无——词序部分吻合的块拿不到任何表示；
-//   2) 定值太小——拼不过高词频，正确块加权后仍是 5.09 < 10.59，照样排第二。
-// 现在改成按「相邻词对」计分：查询按空白切成词，两两相邻的词在块里也相邻出现才算命中，
-// 按命中比例给加成。词序吻合得越多加成越高，全中时分数最多放大 1+PHRASE_BOOST_MAX 倍。
-const PHRASE_BOOST_MAX = 3.0
-// 两个相邻查询词之间允许夹杂的非字母数字字符数：覆盖 `--`、空格、换行、markdown 反引号等
-const ADJACENCY_GAP = 4
-// 参与邻接检查的相邻词对上限（长查询只取前几对，避免正则开销随查询长度线性增长）
-const ADJACENCY_PAIR_MAX = 8
-// 只对原始 BM25 分最高的这些块做邻接检查并重排。块文本正则扫描是开销大头，
-// 而「块内相邻出现了查询词」的块必然因为词都命中而已经排在前列，无需全量扫描。
-const ADJACENCY_CANDIDATES = 64
-// 库级质量软衰减的参考分：库内最高分低于它时，该库的融合权重按比例削弱。
-// 否则「本库只有一条勉强过线的弱命中」会靠排名第一拿到与「强命中库」同等的融合权重。
-const FUSION_SCALE = 6.0
-
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** 把查询切成相邻词对的正则：每对要求「前词 + 至多 ADJACENCY_GAP 个非字母数字字符 + 后词」。
-    单词查询退化为整串包含（与旧行为一致），且沿用旧的 length>=4 门槛避免短词噪声。 */
-function buildPhraseMatchers(query: string): RegExp[] {
-  const words = query.trim().split(/\s+/).filter(Boolean).slice(0, ADJACENCY_PAIR_MAX + 1)
-  if (words.length === 0) return []
-  if (words.length === 1) {
-    const w = words[0]!
-    return w.length >= 4 ? [new RegExp(escapeRe(w), 'i')] : []
-  }
-  const res: RegExp[] = []
-  for (let i = 0; i + 1 < words.length && res.length < ADJACENCY_PAIR_MAX; i++) {
-    res.push(new RegExp(`${escapeRe(words[i]!)}[^A-Za-z0-9]{0,${ADJACENCY_GAP}}${escapeRe(words[i + 1]!)}`, 'i'))
-  }
-  return res
-}
-
 // ── 持久化数据结构 ──
 // 库概括不设长度上限：写多长由用户在界面里自己控制，代码不做截断。
 interface KbChunk { docId: string; docName: string; ordinal: number; text: string; title?: string }
@@ -128,18 +56,20 @@ interface KbDoc {
 }
 interface KbFile { id: string; name: string; createdAt: string; summary?: string; docs: KbDoc[]; chunks: KbChunk[] }
 
-// ── 内存 BM25 索引（按 kbId 缓存）──
-interface KbIndex {
-  // docId 随索引一起缓存：工具三按文档过滤时直接用它，避免再回查库文件；
-  // 与 docName 并存是因为文档可能重名，过滤只认稳定的 docId。
-  chunks: { docId: string; docName: string; ordinal: number; text: string; title: string; tf: Map<string, number>; len: number }[]
-  df: Map<string, number>
-  totalLen: number
+interface IndexCacheEntry {
+  native: NativeKbIndex | null
+  ts: KbIndexTs | null
+  kbName: string
+  docIds: Set<string>
+  chunks: KbChunkInput[]
 }
-
 let KNOWLEDGE_DIR = ''
-const indexes = new Map<string, KbIndex>()
-
+const indexes = new Map<string, IndexCacheEntry>()
+function dropIndex(kbId: string): void {
+  const e = indexes.get(kbId)
+  if (e?.native) { try { e.native.clear() } catch { /* ignore */ } }
+  indexes.delete(kbId)
+}
 function ensureDir(): void {
   if (KNOWLEDGE_DIR && !existsSync(KNOWLEDGE_DIR)) mkdirSync(KNOWLEDGE_DIR, { recursive: true })
 }
@@ -344,40 +274,6 @@ function cachedKbMeta(id: string): KnowledgeBaseMeta | null {
   return meta
 }
 
-// ── 块标题：入库时从块首提取（Markdown 标题 / 中文编号标题），否则取首句截断。
-// 供两阶段检索使用：模型先看标题目录，再按需读取选中块的正文，避免整块盲读。 ──
-export function deriveChunkTitle(text: string): string {
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean)
-  for (const l of lines.slice(0, 3)) {
-    const md = /^#{1,6}\s+(.{2,60})/.exec(l)
-    if (md) return md[1].trim().slice(0, 30)
-    const num = /^(?:第[一二三四五六七八九十百\d]+[章节部分讲课]|[（(]?\d{1,3}[）).、]|[一二三四五六七八九十]{1,3}[、..])\s*(\S.{1,50})/.exec(l)
-    if (num) return num[1].trim().slice(0, 30)
-  }
-  const flat = lines.join(' ').replace(/\s+/g, ' ').trim()
-  return flat.slice(0, 24) || '（无标题）'
-}
-
-// ── 分块：段落感知贪心合并（段落永不被拦腰截断）──
-// 1) 按换行拆自然段；2) 依次累加段落，超过 CHUNK_TARGET 即封块；
-// 3) 仅当单段自身超长时按句末标点拆句合并；单句仍超长才硬切（病态兜底）。
-// 相比旧滑窗方案：无人工重叠、边界即自然段边界、标题与内容对齐。
-// ── 用户可控分块选项：mode=切分依据；size=单块目标字符（200-4000）；delimiter 供 delim 模式 ──
-export interface KnowledgeChunkOptions {
-  mode?: 'auto' | 'heading' | 'delim' | 'single' | 'manual' | 'code'
-  size?: number
-  delimiter?: string
-  /** manual 模式：行号区间（1 起始、含端点），按给出顺序成块 */
-  ranges?: number[][]
-  /** code 模式：语言（取文件扩展名），决定顶层定义行的识别规则 */
-  lang?: string
-}
-
-const clampChunkTarget = (n: unknown): number => {
-  const v = Math.round(Number(n) || 0)
-  return v > 0 ? Math.max(200, Math.min(4000, v)) : CHUNK_TARGET
-}
-
 /** 分块方式的中文标签（随文档持久化，列表按文档展示各自的方式） */
 const chunkModeLabel = (mode?: string): string => {
   switch (mode) {
@@ -390,360 +286,62 @@ const chunkModeLabel = (mode?: string): string => {
   }
 }
 
-const splitLongParagraph = (para: string, target = CHUNK_TARGET): string[] => {
-  const sentences = para.split(/(?<=[。！？!?；;])/).map(s => s.trim()).filter(Boolean)
-  const out: string[] = []
-  for (const s of sentences) {
-    if (s.length <= target) { out.push(s); continue }
-    for (let i = 0; i < s.length; i += target) out.push(s.slice(i, i + target))
-  }
-  return out
-}
-
-/** 顶层定义行识别（代码结构分块用）：命中即开启新块；Python 装饰器行也算新起点 */
-const codeDefRegex = (lang?: string): RegExp | null => {
-  switch ((lang || '').toLowerCase()) {
-    case 'py':
-      return /^(async\s+def\b|def\b|class\b|@)/
-    case 'js': case 'ts': case 'jsx': case 'tsx': case 'mjs': case 'cjs':
-      return /^(export\s+)?(default\s+)?(async\s+)?function\b|^(export\s+)?(abstract\s+)?class\b|^(export\s+)?(const|let|var)\s+[\w$]+\s*=|^(export\s+)?(interface|type|enum)\b/
-    default:
-      return null
-  }
-}
-
-/** 超长代码段的行级硬切：逐行累积到目标长度才断，永不切断单条语句 */
-const hardSplitLines = (text: string, target: number): string[] => {
-  const lines = text.split('\n')
-  const out: string[] = []
-  let buf: string[] = []
-  let len = 0
-  for (const line of lines) {
-    if (len > 0 && len + line.length + 1 > target) { out.push(buf.join('\n')); buf = []; len = 0 }
-    buf.push(line)
-    len += line.length + 1
-  }
-  if (buf.some(l => l.trim())) out.push(buf.join('\n'))
-  return out
-}
-
 /** 有效字符数：剔除空格/缩进/换行等所有空白字符后的长度（字数统计口径，避免空白虚高） */
 function visibleCharLen(s: string): number {
   return s.replace(/\s/g, '').length
 }
 
-function chunkText(text: string, opts: KnowledgeChunkOptions = {}): string[] {
-  const clean = text.replace(/\r\n/g, '\n').slice(0, DOC_TEXT_CAP)
-  const target = clampChunkTarget(opts.size)
-  const mode = opts.mode ?? 'auto'
-  if (mode === 'single') return clean.trim() ? [clean.trim()] : []
-
-  // manual：用户在预览里点击行号定义的区间，严格按区间成块；未被任何区间覆盖的行并入最后一块（不丢内容）
-  if (mode === 'manual') {
-    const lines = clean.split('\n')
-    const chunks: string[] = []
-    const covered = new Set<number>()
-    for (const r of Array.isArray(opts.ranges) ? opts.ranges : []) {
-      if (!Array.isArray(r) || r.length !== 2) continue
-      const s = Math.max(1, Math.round(Number(r[0]) || 1))
-      const e = Math.min(lines.length, Math.round(Number(r[1]) || s))
-      if (e < s) continue
-      for (let i = s; i <= e; i++) covered.add(i)
-      const seg = lines.slice(s - 1, e).join('\n').trim()
-      if (seg) chunks.push(seg)
-    }
-    const rest: string[] = []
-    for (let i = 1; i <= lines.length; i++) if (!covered.has(i)) rest.push(lines[i - 1])
-    const restText = rest.join('\n').trim()
-    if (restText) chunks.push(restText)
-    return chunks.slice(0, CHUNK_MAX_COUNT)
-  }
-
-  // heading / delim：严格遵守用户给定边界，一块一个区段；仅当区段超过 2×target 时按句末标点二次拆分
-  if (mode === 'heading' || mode === 'delim') {
-    let sections: string[]
-    if (mode === 'heading') {
-      sections = []
-      let cur: string[] = []
-      // 围栏（``` / ~~~）内的行原样保留行首缩进：示例代码的缩进是格式的一部分
-      // （图表 DSL / JSON / SVG 靠缩进表达层级），剥掉会让模型学到无法渲染的格式
-      let fence: string | null = null
-      for (const raw of clean.split('\n')) {
-        const line = raw.replace(/\s+$/, '')
-        if (fence) {
-          if (new RegExp(`^\\s*${fence[0]}{${fence.length},}`).test(line)) fence = null
-          cur.push(line)
-          continue
-        }
-        const open = /^\s*(`{3,}|~{3,})/.exec(line)
-        if (open) {
-          fence = open[1]
-          cur.push(line.trimStart())
-          continue
-        }
-        const trimmed = line.trim()
-        if (!trimmed) continue
-        if (/^#{1,6}\s+/.test(trimmed) && cur.length > 0) { sections.push(cur.join('\n')); cur = [] }
-        cur.push(trimmed)
-      }
-      if (cur.length > 0) sections.push(cur.join('\n'))
-    } else {
-      const d = String(opts.delimiter ?? '') || '\n---\n'
-      sections = clean.split(d).map(s => s.trim()).filter(Boolean)
-    }
-    const chunks: string[] = []
-    for (const s of sections) chunks.push(...(s.length <= target * 2 ? [s] : splitLongParagraph(s, target)))
-    return chunks.slice(0, CHUNK_MAX_COUNT)
-  }
-
-  // code：按顶层定义（def/class/function/const= 等）切分，一个定义一块；
-  // 相邻小定义贪心合并到 2×target；超长单定义按行累积硬切（永不切断语句）。
-  if (mode === 'code') {
-    const re = codeDefRegex(opts.lang)
-    if (!re) {
-      // 无顶层定义语法可识别的语言（css/html 等）：按空行分段 + 行级累积切，不按句号
-      const out: string[] = []
-      let buf = ''
-      for (const para of clean.split(/\n{2,}/)) {
-        const t = para.trim()
-        if (!t) continue
-        for (const piece of (t.length > target * 2 ? hardSplitLines(t, target) : [t])) {
-          if (!buf) { buf = piece; continue }
-          if (buf.length + piece.length + 2 <= target) buf += '\n\n' + piece
-          else { out.push(buf); buf = piece }
-        }
-      }
-      if (buf) out.push(buf)
-      return out.slice(0, CHUNK_MAX_COUNT)
-    }
-    const segments: string[] = []
-    let cur: string[] = []
-    for (const line of clean.split('\n')) {
-      if (re.test(line) && cur.some(l => l.trim())) { segments.push(cur.join('\n')); cur = [] }
-      cur.push(line)
-    }
-    if (cur.some(l => l.trim())) segments.push(cur.join('\n'))
-    const chunks: string[] = []
-    let buf = ''
-    for (const seg of segments) {
-      const t = seg.trim()
-      if (!t) continue
-      if (t.length > target * 2) { if (buf) { chunks.push(buf); buf = '' } chunks.push(...hardSplitLines(t, target)); continue }
-      if (!buf) { buf = t; continue }
-      if (buf.length + t.length + 2 <= target * 2) buf += '\n\n' + t
-      else { chunks.push(buf); buf = t }
-    }
-    if (buf) chunks.push(buf)
-    return chunks.slice(0, CHUNK_MAX_COUNT)
-  }
-
-  // auto：缩进归组 + 贪心打包到 target
-  const entries: string[] = []
-  for (const raw of clean.split('\n')) {
-    const line = raw.replace(/\s+$/, '')
-    if (!line.trim()) continue
-    if (/^\s/.test(raw) && entries.length > 0) {
-      const last = entries.length - 1
-      entries[last] = `${entries[last]}\n${line.trim()}`
-      // 单条目被续行撑超目标长度时，按句子拆开替换原条目（保持其余流程可处理）
-      if (entries[last].length > target * 2) {
-        const last2 = entries[last]
-        entries.splice(last, 1, ...splitLongParagraph(last2, target))
-      }
-    } else {
-      entries.push(line.trim())
-    }
-  }
-  const units: string[] = []
-  for (const p of entries) {
-    units.push(...(p.length <= target ? [p] : splitLongParagraph(p, target)))
-  }
-  const chunks: string[] = []
-  let buf = ''
-  for (const u of units) {
-    if (buf && buf.length + 1 + u.length > target) {
-      chunks.push(buf)
-      buf = ''
-    }
-    buf = buf ? `${buf}\n${u}` : u
-  }
-  if (buf.trim()) chunks.push(buf)
-  return chunks.slice(0, CHUNK_MAX_COUNT)
-}
-
 // ── 惰性构建 / 取内存索引 ──
-// M12：容量上限（Map 插入序即最旧，简易 LRU）——重建成本低，防多库场景无界驻留
+// 命中缓存时直接查原生/TS 索引，不再 loadKb 读盘解析；写操作通过 dropIndex 失效。
 const KB_INDEX_MAX = 16
 function evictIndexes(): void {
   while (indexes.size >= KB_INDEX_MAX) {
     const oldest = indexes.keys().next().value
     if (oldest === undefined) break
-    indexes.delete(oldest)
+    dropIndex(oldest)
   }
 }
 
-function getIndex(kb: KbFile): KbIndex {
-  const cached = indexes.get(kb.id)
-  if (cached) return cached
+function buildIndexEntry(kb: KbFile): IndexCacheEntry {
   evictIndexes()
-  const idx: KbIndex = { chunks: [], df: new Map(), totalLen: 0 }
-  for (const c of kb.chunks) {
-    // 检索只认块内容：正文 + 本块标题（标题由正文前几行提取，属于块自身）。
-    // 文档名是文件级元信息，不参与检索：多个文档常共用同一段命名（如 xxx-格式渲染-标志示例.md），
-    // 一旦计入首块，这些共享字会以高权重命中所有同名文档的首块，分数虚高压过真正相关的块。
-    // 文档名仍用于目录展示与 knowledge_read 的精确定位，那条路径不走分词。
-    const headTokens = tokenize(c.title ?? '')
-    const tokens = [...tokenize(c.text), ...headTokens]
-    const tf = new Map<string, number>()
-    for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1)
-    idx.chunks.push({ docId: c.docId, docName: c.docName, ordinal: c.ordinal, text: c.text, title: c.title ?? '', tf, len: tokens.length })
-    idx.totalLen += tokens.length
-    for (const term of tf.keys()) idx.df.set(term, (idx.df.get(term) ?? 0) + 1)
+  const chunks: KbChunkInput[] = kb.chunks.map(c => ({
+    docId: c.docId, docName: c.docName, ordinal: c.ordinal, text: c.text, title: c.title ?? '',
+  }))
+  const docIds = new Set(kb.docs.map(d => d.id))
+  const engine = getNativeIndexEngine()
+  if (engine) {
+    try {
+      const idx = engine.createKbIndex()
+      idx.build(chunks)
+      return { native: idx, ts: null, kbName: kb.name, docIds, chunks }
+    } catch (err) {
+      console.warn('[knowledge] 原生 KbIndex 构建失败，回退 TS 实现：', err)
+      recordNativeFallback('kb.build', 'NATIVE_ERROR')
+    }
+  } else {
+    recordNativeFallback('kb.build', 'ENGINE_UNAVAILABLE')
   }
-  indexes.set(kb.id, idx)
-  return idx
+  return { native: null, ts: buildKbIndexTs(chunks), kbName: kb.name, docIds, chunks }
 }
 
-// ── 精简 BM25 检索（面向文档块）──
-function search(idx: KbIndex, query: string, limit: number, docId?: string): { hits: KnowledgeHit[]; lowConfidence: boolean; suggestedQuery: string } {
-  const qTokens = tokenize(query)
-  if (qTokens.length === 0) return { hits: [], lowConfidence: true, suggestedQuery: '' }
-  const N = idx.chunks.length
-  if (N === 0) return { hits: [], lowConfidence: true, suggestedQuery: '' }
-  const avgdl = idx.totalLen / N || 1
-  // 词序匹配器：查询按空白切词、相邻词两两成对（理由见文件头 PHRASE_BOOST_MAX 处注释）
-  const phraseRes = buildPhraseMatchers(query)
-
-  // 查询词集：先按 df 过滤并算好 idf（截断与覆盖率都要用）。
-  // df=0 的词在库里根本不存在，参与打分只会占坑——而且它们 idf 最高，截断时还会把
-  // 真正能命中的词挤出去，所以直接剔除。
-  const qIdf = new Map<string, number>()
-  const qTerms = new Set(qTokens)
-  for (const term of qTerms) {
-    const df = idx.df.get(term) ?? 0
-    if (df <= 0) continue
-    qIdf.set(term, Math.log(1 + (N - df + 0.5) / (df + 0.5)))
-  }
-  if (qIdf.size === 0) return { hits: [], lowConfidence: true, suggestedQuery: '' }
-  // 查询侧词数控制：超过上限只留 idf 最高的 QUERY_TERM_KEEP 个词参与打分（理由见文件头常量处注释）。
-  // coverage 的分母也取这个收敛后的词集——否则长查询的分母被无关词撑大，
-  // 命中正确块也会因覆盖率偏低被误标低置信。
-  const effective = qIdf.size > QUERY_TERM_KEEP
-    ? new Set([...qIdf.entries()].sort((a, b) => b[1] - a[1]).slice(0, QUERY_TERM_KEEP).map(([t]) => t))
-    : new Set(qIdf.keys())
-  let qIdfTotal = 0
-  for (const term of effective) qIdfTotal += qIdf.get(term) ?? 0
-
-  const scored: { i: number; score: number; coverage: number; adjacent: number }[] = []
-  for (let i = 0; i < N; i++) {
-    const c = idx.chunks[i]
-    // 文档内检索：只给目标文档的块打分。idf / avgdl 仍用整库统计（保持分数口径与整库一致，
-    // 也让 lowConfidence 阈值在两种模式下可比），仅候选范围收窄到该文档。
-    if (docId && c.docId !== docId) continue
-    let score = 0
-    let matchedIdf = 0
-    for (const term of effective) {
-      const tf = c.tf.get(term)
-      if (!tf) continue
-      const idf = qIdf.get(term) ?? 0
-      matchedIdf += idf
-      score += idf * (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * c.len / avgdl))
+function runSearch(entry: IndexCacheEntry, query: string, cap: number, docId?: string): { hits: KnowledgeHit[]; lowConfidence: boolean; suggestedQuery: string } {
+  let r: { hits: KnowledgeHit[]; lowConfidence: boolean; suggestedQuery: string }
+  if (entry.native) {
+    try {
+      r = entry.native.search(query, cap, docId) as { hits: KnowledgeHit[]; lowConfidence: boolean; suggestedQuery: string }
+    } catch (err) {
+      // 禁止静默失败：原生检索异常时降级到 TS 索引（按需构建）
+      console.warn('[knowledge] 原生 KbIndex 检索失败，回退 TS 实现：', err)
+      recordNativeFallback('kb.search', 'NATIVE_ERROR')
+      if (!entry.ts) entry.ts = buildKbIndexTs(entry.chunks)
+      r = searchKbTs(entry.ts, query, cap, docId)
     }
-    if (score <= 0) continue
-    scored.push({ i, score, coverage: qIdfTotal > 0 ? matchedIdf / qIdfTotal : 0, adjacent: 0 })
+  } else {
+    r = searchKbTs(entry.ts!, query, cap, docId)
   }
-  scored.sort((a, b) => b.score - a.score)
-  // 词序加权放在打分之后、只作用于前列候选：块文本正则扫描是开销大头，
-  // 而「相邻出现了查询词」的块必然因为词都命中而已经在前面，没必要全量扫。
-  if (phraseRes.length > 0) {
-    let boosted = false
-    for (let k = 0; k < Math.min(scored.length, ADJACENCY_CANDIDATES); k++) {
-      const s = scored[k]!
-      const c = idx.chunks[s.i]!
-      let hitPairs = 0
-      for (const re of phraseRes) if (re.test(c.text)) hitPairs++
-      if (hitPairs === 0) continue
-      s.adjacent = hitPairs / phraseRes.length
-      s.score *= 1 + PHRASE_BOOST_MAX * s.adjacent
-      boosted = true
-    }
-    if (boosted) scored.sort((a, b) => b.score - a.score)
-  }
-  // 双重剪枝：相对阈值（最高分 × 15%，只沾到常见词的块不进目录）
-  // + 绝对下限 MIN_HIT_SCORE。只有相对阈值时，「整库都弱」会把一堆弱块放进来
-  // （bestScore 本身低 → 阈值低 → 只沾一个常见词的块也过线）。
-  const bestScore = scored[0]?.score ?? 0
-  // 但绝对下限在「查询词全是库内常见词」时会反过来误杀：所有 idf 都趋近 0 时全库得分都极低，
-  // 门槛会把整个库判成「未命中」——分数低是因为词太常见，不代表内容不相关。
-  // 历史实测：拿一批库内常见词当查询（当时索引还把文档名计入首块，例「Mermaid 渲染格式」），
-  // 这几个词 df = 块数 = 30、idf 塌到 0.02，全库得分 0.04 远低于门槛 1.0
-  // → 该库 0 命中，而它恰恰是唯一相关的库。索引已不含文档名，常见词触发的同类误杀仍需这层降级。
-  // 判据要同时满足两条：
-  //   1) 平均 idf 过低 —— 词本身没有区分度，低分是词的性质而非内容不相关；
-  //   2) 绝对下限确实是压死结果的那一刀（bestScore 本就低于门槛）。
-  // 第二条保证本就能出结果的查询行为完全不变——只在这一刀会清空结果时才放开。
-  // 放开后结果仍会被标成低置信（bestScore < LOW_CONFIDENCE_SCORE 且无排序优势），
-  // 界面照常给黄色提示与建议关键词，不会把弱结果伪装成强结果。
-  const avgIdf = effective.size > 0 ? qIdfTotal / effective.size : 0
-  const noDiscrimination = avgIdf < LOW_IDF_AVG && bestScore < MIN_HIT_SCORE
-  const cutoff = noDiscrimination
-    ? bestScore * RELATIVE_NOISE_RATIO
-    : Math.max(bestScore * RELATIVE_NOISE_RATIO, MIN_HIT_SCORE)
-  // 融合权重用的分母：把「本库根本不存在」的查询词也计入（按 df=0 时的 idf 上界）。
-  // 不能复用上面的 coverage —— 它的分母剔除了 df=0 的词，于是「库里没有 amend」
-  // 反而让只命中 git/commit 的块拿到 coverage=1.00，置信度判定和跨库排序双双被误导：
-  // 越是缺关键词的库，越显得自信。
-  const missingIdf = Math.log(1 + (N + 0.5) / 0.5)
-  let qIdfFull = qIdfTotal
-  for (const term of qTerms) if (!qIdf.has(term)) qIdfFull += missingIdf
-  // 库级质量软衰减：库内最高分达不到 FUSION_SCALE 时按比例削弱，避免弱命中库靠排名第一
-  // 拿到与强命中库同等的融合权重。
-  const libQuality = Math.min(1, bestScore / FUSION_SCALE)
-  const hits: KnowledgeHit[] = []
-  for (const { i, score, adjacent } of scored) {
-    if (hits.length >= limit) break
-    if (score < cutoff) break
-    const c = idx.chunks[i]
-    // 命中词只对「进入目录的条目」计算（≤ limit 条）：为每个候选块都分配数组不值得。
-    // 按 idf 降序 —— 排前面的才是真正拉开差距的词，低 idf 的常见词只是顺带沾到。
-    const matched = [...effective]
-      .filter(t => c.tf.has(t))
-      .sort((a, b) => (qIdf.get(b) ?? 0) - (qIdf.get(a) ?? 0))
-      .slice(0, MATCHED_TERM_KEEP)
-    // 本条的融合权重 = 全量覆盖率 × 库级质量。全量覆盖率的分子只算「进入 effective 的词」
-    // 的命中 idf，与分母口径一致。
-    let matchedIdfFull = 0
-    for (const term of effective) if (c.tf.has(term)) matchedIdfFull += qIdf.get(term) ?? 0
-    hits.push({
-      docName: c.docName, ordinal: c.ordinal, text: c.text, title: c.title || deriveChunkTitle(c.text),
-      score: Math.round(score * 100) / 100, matched,
-      ...(adjacent > 0 ? { adjacent: Math.round(adjacent * 100) / 100 } : {}),
-      fusionWeight: qIdfFull > 0 ? Math.round((matchedIdfFull / qIdfFull) * libQuality * 1000) / 1000 : 0,
-    })
-  }
-  // 置信度判定 = 绝对阈值 + 排序优势（后者可推翻前者，理由见文件头常量处注释）。
-  // 排序优势：top 明显领先第二名，且 top 分不是噪声量级。
-  const runnerUpScore = scored[1]?.score ?? 0
-  const dominant = runnerUpScore > 0
-    && bestScore >= DOMINANT_MIN_SCORE
-    && bestScore / runnerUpScore >= DOMINANT_MARGIN
-  const weakAbsolute = bestScore < LOW_CONFIDENCE_SCORE
-    || (scored[0]?.coverage ?? 0) < LOW_CONFIDENCE_COVERAGE
-  const lowConfidence = hits.length === 0 || (weakAbsolute && !dominant)
-  // 建议关键词：库内真实存在、且 idf 最高的那几个词，供低置信时直接照抄重搜。
-  // 中文经二元组切分后这里会是若干二元组（如「回滚 部署 失败」），对 BM25 而言正是有效查询。
-  // 例外：noDiscrimination 时这批词就是用户原查询里那些没有区分度的词，
-  // 原样建议回去等于「用同样的词再搜一次」——既帮不上忙，还会让工具白跑一轮自动重搜。
-  // 这种情况直接不给建议，界面只留「换更具体的关键词」的提示，工具也跳过重搜。
-  const suggestedQuery = noDiscrimination
-    ? ''
-    : [...effective]
-      .sort((a, b) => (qIdf.get(b) ?? 0) - (qIdf.get(a) ?? 0))
-      .slice(0, SUGGEST_TERM_COUNT)
-      .join(' ')
-  return { hits, lowConfidence, suggestedQuery }
+  for (const h of r.hits) h.kbName = entry.kbName
+  return r
 }
-
 // ── 库概要（供 Agent 工具描述注入库名+文档清单，让模型知道绑定的库里有什么）──
 export function describeKnowledgeBase(kbId: string): { name: string; docs: string[] } | null {
   const kb = loadKb(kbId)
@@ -801,19 +399,22 @@ export function readKnowledgeChunks(
 
 // ── 查询单库（工具三按已选库逐个调用；跨库合并由 callKnowledgeTool 里的融合排名做）──
 export function queryKnowledgeBase(kbId: string, query: string, limit?: number, docId?: string): { hits: KnowledgeHit[]; lowConfidence: boolean; suggestedQuery: string } {
-  if (!query || typeof query !== 'string') return { hits: [], lowConfidence: true, suggestedQuery: '' }
-  const kb = loadKb(kbId)
-  if (!kb) return { hits: [], lowConfidence: true, suggestedQuery: '' }
-  // 指定 docId 但该库没有这个文档时直接空结果，交由上层决定是否回退整库检索。
-  if (docId && !kb.docs.some(d => d.id === docId)) return { hits: [], lowConfidence: true, suggestedQuery: '' }
-  const idx = getIndex(kb)
+  const empty = { hits: [] as KnowledgeHit[], lowConfidence: true, suggestedQuery: '' }
+  if (!query || typeof query !== 'string') return empty
   const cap = Math.max(1, Math.min(Math.floor(limit ?? QUERY_LIMIT_DEFAULT), QUERY_LIMIT_MAX))
-  const r = search(idx, query.slice(0, 2000), cap, docId)
-  // 标注来源库：跨库合并目录/读取时模型需要知道每条来自哪个库
-  for (const h of r.hits) h.kbName = kb.name
-  return r
+  const q = query.slice(0, 2000)
+  const cached = indexes.get(kbId)
+  if (cached) {
+    if (docId && !cached.docIds.has(docId)) return empty
+    return runSearch(cached, q, cap, docId)
+  }
+  const kb = loadKb(kbId)
+  if (!kb) return empty
+  if (docId && !kb.docs.some(d => d.id === docId)) return empty
+  const entry = buildIndexEntry(kb)
+  indexes.set(kb.id, entry)
+  return runSearch(entry, q, cap, docId)
 }
-
 // ── 跨全部知识库检索 ──
 // 供知识库界面的「试搜索」使用：一次检索所有库、按相关度合并排序。
 // 与 Agent 工具侧的合并语义保持一致（工具侧在此之上还有低置信自动重搜与硬门槛，
@@ -1269,7 +870,7 @@ export function registerKnowledgeIpc(appRoot: string): void {
     try { if (existsSync(legacy)) unlinkSync(legacy) } catch { /* ignore */ }
     kbDirCache.delete(id)
     kbMetaCache.delete(id)
-    indexes.delete(id)
+    dropIndex(id)
     return { success: true }
   })
 
@@ -1296,7 +897,7 @@ export function registerKnowledgeIpc(appRoot: string): void {
     const modeLabel = chunkModeLabel(chunkOpts.mode)
     kb.docs.push({ id: docId, name, chunkCount: pieces.length, chars: cleanedLen, chunkMode: modeLabel })
     saveKb(kb)
-    indexes.delete(kbId) // 失效，下次查询重建
+    dropIndex(kbId) // 失效，下次查询重建
     return { success: true, chunkCount: pieces.length, meta: metaOf(kb) }
   })
 
@@ -1306,7 +907,7 @@ export function registerKnowledgeIpc(appRoot: string): void {
     kb.docs = kb.docs.filter(d => d.id !== docId)
     kb.chunks = kb.chunks.filter(c => c.docId !== docId)
     saveKb(kb)
-    indexes.delete(kbId)
+    dropIndex(kbId)
     return { success: true, meta: metaOf(kb) }
   })
 
@@ -1417,7 +1018,7 @@ export function registerKnowledgeIpc(appRoot: string): void {
         ...(typeof raw.summary === 'string' && raw.summary.trim() ? { summary: raw.summary.trim() } : {})
       }
       saveKb(kb)
-      indexes.delete(kb.id)
+      dropIndex(kb.id)
       return { success: true, meta: metaOf(kb) }
     } catch (err) {
       return { success: false, error: '解析失败：' + (err instanceof Error ? err.message : String(err)) }
@@ -1432,6 +1033,8 @@ export function registerKnowledgeIpc(appRoot: string): void {
     if (!nn) return { success: false, error: '名称不能为空' }
     kb.name = nn
     saveKb(kb)
+    // 缓存条目持有 kbName，改名后必须失效，否则命中结果的来源库名仍是旧名
+    dropIndex(kbId)
     return { success: true, meta: metaOf(kb) }
   })
 
@@ -1485,7 +1088,7 @@ export function registerKnowledgeIpc(appRoot: string): void {
     doc.name = nn
     for (const c of kb.chunks) if (c.docId === docId) c.docName = nn
     saveKb(kb)
-    indexes.delete(kbId)
+    dropIndex(kbId)
     return { success: true }
   })
 }

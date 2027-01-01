@@ -17,6 +17,9 @@ import { join, resolve } from 'path'
 import { readFileSync } from 'fs'
 import type { CodeMapFileSkeleton, CodeSearchHit, CodeSearchResponse } from '../../shared/types'
 import { getMapFiles, getMapState } from './codeMapService'
+import { getOrCreateNativeWorkspace } from './workspaceNative'
+import { tokenize } from './textCore'
+export { tokenize }
 
 // ── 分块参数 ──
 const CHUNK_MAX_LINES = 120        // 单块行数上限，超出按此窗口二次切片
@@ -166,44 +169,7 @@ function getOrCreateIndex(dir: string): WsIndex {
   return idx
 }
 
-// ── 分词：ASCII 标识符（整词 + 驼峰/下划线子词）+ 命令行 flag + CJK 二元组（覆盖中文注释/查询）──
-// flag（-m / --amend）单独成词并保留前导短横线。旧实现只抓 [A-Za-z0-9_$]+，于是
-// `--amend` 被降级成裸词 `amend`、`-m` 更因为单字符被长度过滤整条丢掉——结果是
-// 「git commit --amend -m」切出来只剩 [git, commit, amend]，和「随便提一句 amend」
-// 在检索眼里完全等价，CLI 查询里最有区分度的那部分信息全没了。
-// 现在 flag 走独立分支：保留前缀（`--amend` ≠ `amend`，df 不同、idf 不同），
-// 同时仍补一个去前缀的裸词，保证只写 `amend` 的文档还能被 `--amend` 命中。
-// 前导 (?<![\w-]) 是为了不误伤连字符词：`well-known` 里 `-known` 前是字母 l，不当作 flag。
-const TOKEN_RE = /(?<![\w-])(--?[A-Za-z][A-Za-z0-9-]*)|([A-Za-z0-9_$]+)|([\u4e00-\u9fff]+)/g
-
-export function tokenize(text: string): string[] {
-  const out: string[] = []
-  for (const m of text.matchAll(TOKEN_RE)) {
-    const flag = m[1]
-    if (flag !== undefined) {
-      out.push(flag.toLowerCase())
-      const bare = flag.replace(/^-+/, '').toLowerCase()
-      if (bare.length >= 2) out.push(bare)
-      continue
-    }
-    const tok = m[2] ?? m[3] ?? ''
-    if (/[\u4e00-\u9fff]/.test(tok)) {
-      if (tok.length === 1) { out.push(tok); continue }
-      for (let i = 0; i + 1 < tok.length; i++) out.push(tok.slice(i, i + 2))
-    } else {
-      const lower = tok.toLowerCase()
-      if (lower.length >= 2) out.push(lower)
-      const parts = tok.split(/_+/).flatMap(p => p.split(/(?<=[a-z0-9])(?=[A-Z])/))
-      if (parts.length > 1) {
-        for (const p of parts) {
-          const pl = p.toLowerCase()
-          if (pl.length >= 2 && pl !== lower) out.push(pl)
-        }
-      }
-    }
-  }
-  return out
-}
+// ── 分词：已迁移到 textCore（原生 Rust 内核 + TS 回退）──
 
 function buildTf(tokens: string[]): { tf: Map<string, number>; len: number } {
   const tf = new Map<string, number>()
@@ -509,7 +475,31 @@ export function handleCodeSearchQuery(dir: string, query: string, limit?: number
   const empty = (status: CodeSearchResponse['status']): CodeSearchResponse =>
     ({ status, results: [], lowConfidence: true, indexedChunks: 0 })
   if (!dir || !query || typeof query !== 'string') return Promise.resolve(empty('no-map'))
-  const files = getMapFiles(dir)
+  const nat = getOrCreateNativeWorkspace(dir)
+  if (nat) {
+    const mapState = nat.idx.status().state
+    if (mapState !== 'ready') return Promise.resolve(empty(mapState === 'building' ? 'building' : 'no-map'))
+    const ss = nat.idx.searchState()
+    if (!ss.built) {
+      if (!ss.building) void nat.idx.startSearchBuild().catch(err => console.warn('[retrieval] 原生建索引失败：', err))
+      return Promise.resolve({ status: 'building', results: [], lowConfidence: true, indexedChunks: ss.indexedChunks })
+    }
+    if (nat.idx.resyncSearch()) clearResultCache(resolve(dir))
+    const cap = Math.max(1, Math.min(Math.floor(limit ?? RESULT_LIMIT_DEFAULT), RESULT_LIMIT_MAX))
+    const q = String(query).slice(0, 2000)
+    const cacheKey = `${cap}|${q}`
+    if (resultCacheEnabled) {
+      const hit = cacheGet(resolve(dir), cacheKey)
+      if (hit !== undefined) return Promise.resolve(hit)
+    }
+    const r = nat.idx.search(q, cap)
+    const res: CodeSearchResponse = {
+      status: 'ready', results: r.results,
+      lowConfidence: r.lowConfidence, indexedChunks: nat.idx.searchState().indexedChunks,
+    }
+    if (resultCacheEnabled) cacheSet(resolve(dir), cacheKey, res)
+    return Promise.resolve(res)
+  }  const files = getMapFiles(dir)
   if (!files) {
     // 地图 building 中或未触发：检索暂不可用，调用方降级到 Grep
     return Promise.resolve(empty(getMapState(dir) === 'building' ? 'building' : 'no-map'))

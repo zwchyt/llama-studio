@@ -3,7 +3,7 @@ import { join, resolve } from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { tmpdir } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { registerIpcHandlers, cleanupRunningProcesses, ipcInternal } from './ipc'
+import { registerIpcHandlers, cleanupRunningProcesses, cleanupProcessesBeforeQuit, ipcInternal } from './ipc'
 import { registerPiAgentIpc, disposePiAgentIpc } from './services/piAgentBridge/piAgentIpc'
 import { initAgentBrowserPreview } from './services/agentBrowserService'
 import { appendFileSync } from 'fs'
@@ -16,9 +16,23 @@ process.noDeprecation = true
 function crashLog(msg: string): void {
   try { appendFileSync(join(app.getPath('userData'), 'debug.log'), `[${new Date().toISOString()}] ${msg}\n`) } catch { /* ignore */ }
 }
+const rendererCrashReloads = new Map<number, number>()
 app.on('render-process-gone', (_e, webContents, details) => {
   crashLog(`[render-process-gone] reason=${details.reason} exitCode=${details.exitCode} url=${webContents.getURL()} crashed=${details.reason !== 'clean-exit'}`)
   console.error('[render-process-gone]', details)
+  if (details.reason === 'clean-exit' || quitCleanupStarted) return
+  // 渲染进程崩溃隔离：最多自动重载 3 次，避免无限崩溃循环
+  const id = webContents.id
+  const n = (rendererCrashReloads.get(id) ?? 0) + 1
+  rendererCrashReloads.set(id, n)
+  if (n <= 3) {
+    setTimeout(() => {
+      try { if (!webContents.isDestroyed()) webContents.reload() } catch { /* ignore */ }
+    }, 300)
+  }
+})
+app.on('child-process-gone', (_e, details) => {
+  crashLog(`[child-process-gone] type=${details.type} reason=${details.reason} exitCode=${details.exitCode} serviceName=${details.serviceName ?? ''}`)
 })
 process.on('uncaughtException', (err) => {
   crashLog('[main uncaughtException] ' + (err?.stack ?? String(err)))
@@ -223,6 +237,16 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
+})
+// 退出前先异步终止并等待所有登记子进程退出（最长 2.5s），再走 will-quit 同步收尾
+let quitCleanupStarted = false
+app.on('before-quit', (e) => {
+  if (quitCleanupStarted) return
+  quitCleanupStarted = true
+  e.preventDefault()
+  void cleanupProcessesBeforeQuit()
+    .catch(() => { /* ignore */ })
+    .finally(() => { app.quit() })
 })
 app.on('will-quit', () => {
   cleanupRunningProcesses()

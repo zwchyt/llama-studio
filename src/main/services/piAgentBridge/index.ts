@@ -11,8 +11,28 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import type { AgentSession, ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { RemoteEndpoint } from '../../../shared/types'
-import { guardContext } from '../../../shared/contextGuard'
+import { guardContext, setTextTokenEstimator, estimateTextTokensTs } from '../../../shared/contextGuard'
 import { parseChatTemplateThinking, type EffortMap } from '../../../shared/thinkingLevels'
+import { getNativeIndexEngine } from '../../native/indexEngine'
+import { recordNativeFallback } from '../nativeContract'
+
+// 上下文守卫 token 估算：pi worker/主进程默认走原生 Rust（UTF-16 直传，算法与 TS 逐位一致），
+// 原生不可用或异常时回退 TS；渲染层不加载本模块，仍使用 shared/contextGuard 的 TS 默认实现。
+const tokenEstimatorEngine = getNativeIndexEngine()
+if (tokenEstimatorEngine?.estimateTextTokens) {
+  const nativeEstimate = tokenEstimatorEngine.estimateTextTokens
+  setTextTokenEstimator((text: string): number => {
+    try {
+      return nativeEstimate(text)
+    } catch (err) {
+      console.warn('[contextGuard] 原生 token 估算异常，回退 TS 实现：', err)
+      recordNativeFallback('estimateTextTokens', 'NATIVE_ERROR')
+      return estimateTextTokensTs(text)
+    }
+  }, 'rust')
+} else {
+  recordNativeFallback('estimateTextTokens', 'ENGINE_UNAVAILABLE')
+}
 
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
 

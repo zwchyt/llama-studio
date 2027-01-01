@@ -170,10 +170,24 @@ function tokenize(text: string): string[] {
   return text.match(/(\s+|[^\s\w]|\w+)/g) || []
 }
 
+// 与 agent-diff 的 countDiffStats 同一阈值（cells）：超大行对退化为「整行高亮」，
+// 避免分配 m×n 矩阵卡死渲染进程；正常规模下行为与逐 token LCS 完全一致。
+const MAX_INLINE_DIFF_CELLS = 500_000
+
+function fullTokenRange(tokens: string[]): { start: number; end: number }[] {
+  if (tokens.length === 0) return []
+  let len = 0
+  for (const t of tokens) len += t.length
+  return len > 0 ? [{ start: 0, end: len }] : []
+}
+
 // 简化版 LCS diff：对两个 token 序列求最长公共子序列，返回「变更区间」
 function diffTokens(oldTokens: string[], newTokens: string[]): { oldHl: { start: number; end: number }[]; newHl: { start: number; end: number }[] } {
   const m = oldTokens.length
   const n = newTokens.length
+  if (m * n > MAX_INLINE_DIFF_CELLS) {
+    return { oldHl: fullTokenRange(oldTokens), newHl: fullTokenRange(newTokens) }
+  }
   // DP 求 LCS 长度矩阵
   const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
   for (let i = 1; i <= m; i++) {

@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { registerProcess, killProcessTreeAsync } from './processManager'
 
 export interface BobEvalInput {
   path: string
@@ -46,6 +47,7 @@ function runProc(
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolvePromise) => {
     const proc = spawn(cmd, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    registerProcess(proc, { kind: 'bob' })
     let stdout = ''
     let stderr = ''
     let timedOut = false
@@ -58,7 +60,7 @@ function runProc(
     }
     const timer = setTimeout(() => {
       timedOut = true
-      try { proc.kill() } catch { /* ignore */ }
+      void killProcessTreeAsync(proc)
     }, timeoutMs)
     proc.stdout?.on('data', (d: Buffer) => { stdout += d.toString('utf-8') })
     proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString('utf-8') })

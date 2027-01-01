@@ -18,6 +18,7 @@ import {
 } from 'fs'
 import { stat as statAsync, readFile as readFileAsync } from 'fs/promises'
 import { runPool, DEFAULT_POOL_CONCURRENCY } from '../ipc-helpers/pool'
+import { setAppRoot, getOrCreateNativeWorkspace, buildNativeWorkspace, invalidateNativeWorkspace, disposeAllNativeWorkspaces, disposeNativeWorkspace } from './workspaceNative'
 import type {
   CodeMapFileSkeleton, CodeMapStatus, CodeMapSymbol, CodeMapSymbolHit, CodeMapNeighbors,
 } from '../../shared/types'
@@ -431,6 +432,7 @@ function loadSnapshot(dir: string): Map<string, CodeMapFileSkeleton> | null {
  * 防止延迟落盘把刚删的快照写回来。
  */
 export function deleteSnapshotForWorkspace(dir: string): void {
+  disposeNativeWorkspace(dir)
   const key = resolve(dir)
   const map = maps.get(key)
   if (map) {
@@ -622,22 +624,32 @@ function statusOf(map: WorkspaceMap): CodeMapStatus {
 
 export function registerCodeMapIpc(appRoot: string): void {
   snapshotDir = join(appRoot, 'Agent session', 'codemap')
+  setAppRoot(appRoot)
 
   // 触发构建（幂等：building 中或已 ready 且监视在线则直接返回现状）
   ipcMain.handle('codemap-build', (_e, dir: string): CodeMapStatus | { error: string } => {
     if (!dir || !existsSync(dir)) return { error: '目录不存在' }
+    const nat = getOrCreateNativeWorkspace(dir)
+    if (nat) {
+      if (!nat.building && nat.idx.status().state !== 'ready') buildNativeWorkspace(nat)
+      return { ...nat.idx.status(), workspaceDir: nat.dir }
+    }
     const map = getOrCreate(dir)
     if (!map.building && map.state !== 'ready') void buildMap(dir)
     return statusOf(map)
   })
 
   ipcMain.handle('codemap-status', (_e, dir: string): CodeMapStatus => {
+    const nat = getOrCreateNativeWorkspace(dir)
+    if (nat) return { ...nat.idx.status(), workspaceDir: nat.dir }
     return statusOf(getOrCreate(dir))
   })
 
   // 符号查询：精确命中优先，余量按前缀补足
   // 前缀兜底走 trigram 倒排索引（候选集 O(命中数)），不再遍历整张 symbolIndex
   ipcMain.handle('codemap-symbol', (_e, dir: string, name: string, limit?: number): CodeMapSymbolHit[] => {
+    const nat = getOrCreateNativeWorkspace(dir)
+    if (nat) return nat.idx.symbol(String(name || '').toLowerCase(), limit ?? 20)
     const map = getOrCreate(dir)
     const cap = Math.max(1, Math.min(limit ?? 20, 100))
     const q = String(name || '').toLowerCase()
@@ -664,12 +676,16 @@ export function registerCodeMapIpc(appRoot: string): void {
   })
 
   ipcMain.handle('codemap-skeleton', (_e, dir: string, relPath: string): CodeMapFileSkeleton | null => {
+    const nat = getOrCreateNativeWorkspace(dir)
+    if (nat) return nat.idx.skeleton(String(relPath || '').split(sep).join('/'))
     const map = getOrCreate(dir)
     return map.files.get(String(relPath || '').split(sep).join('/')) ?? null
   })
 
   // 依赖邻居：正向直接读 imports；反向全表扫描（≤MAX_FILES 规模下开销可忽略）
   ipcMain.handle('codemap-neighbors', (_e, dir: string, relPath: string): CodeMapNeighbors => {
+    const nat = getOrCreateNativeWorkspace(dir)
+    if (nat) return nat.idx.neighbors(String(relPath || '').split(sep).join('/'))
     const map = getOrCreate(dir)
     const rel = String(relPath || '').split(sep).join('/')
     const self = map.files.get(rel)
@@ -683,6 +699,12 @@ export function registerCodeMapIpc(appRoot: string): void {
 
   // 工具写钩子：Write/Edit/Delete 成功后由渲染层同步失效，不等 fs.watch 回调
   ipcMain.handle('codemap-invalidate', (_e, dir: string, absPaths: string[]): { success: boolean } => {
+    const nat = getOrCreateNativeWorkspace(dir)
+    if (nat) {
+      if (nat.idx.status().state !== 'ready' || !Array.isArray(absPaths)) return { success: false }
+      invalidateNativeWorkspace(nat, absPaths)
+      return { success: true }
+    }
     const map = getOrCreate(dir)
     if (map.state !== 'ready' || !Array.isArray(absPaths)) return { success: false }
     const rels = absPaths
@@ -695,6 +717,7 @@ export function registerCodeMapIpc(appRoot: string): void {
 
 // 应用退出前收尾：关闭全部监视器；未落盘的去抖快照立即冲刷
 export function disposeCodeMaps(): void {
+  disposeAllNativeWorkspaces()
   for (const m of maps.values()) {
     if (m.debounceTimer) clearTimeout(m.debounceTimer)
     if (m.snapshotTimer) { clearTimeout(m.snapshotTimer); m.snapshotTimer = null; saveSnapshot(m) }

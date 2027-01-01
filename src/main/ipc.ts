@@ -30,6 +30,13 @@ import { initTokenLedger, appendTokenUsage, readTokenUsage, clearTokenUsage, sea
 import { diagnoseModelFailure } from './diagnose'
 import { confineRead, validateUrlAsync } from './ipc-helpers/security'
 import { runPool } from './ipc-helpers/pool'
+import { GLOB_GREP_IGNORE_DIRS, loadGitignorePatterns, isGitignored, globToRegExp, TYPE_GLOB_MAP, isSensitiveName, handleGrepCore, SENSITIVE_FILES, DEFAULT_MAX_CHARS_PER_LINE, trimLine } from './services/agentSearch'
+import { registerProcess, killProcessTreeAsync, terminateAllProcesses } from './services/processManager'
+import { isPortBindable, findBindablePort } from './services/portProbe'
+import { createLogParser } from './services/logParser'
+import { createModelLogStore } from './services/modelLogStore'
+import { getNativeIndexEngine, getNativeIndexStatus } from './native/indexEngine'
+import { recordNativeFallback, getNativeFallbackStats } from './services/nativeContract'
 
 let ptyModule: typeof ptyNs | null = null
 async function getPty(): Promise<typeof ptyNs> {
@@ -556,6 +563,8 @@ function normalizeParamSet(paramSet: unknown): EngineKind {
 }
 // 活跃的聊天流式请求，按 streamId 索引，支持中止
 const activeChatStreams = new Map<string, http.ClientRequest>()
+// 活跃聊天流的原生 SSE 会话（看门狗/取消传播/节流缓冲在 Rust 侧维护）
+const activeChatParsers = new Map<string, import('./native/indexEngine').NativeChatSseParser>()
 // 被用户主动中止的流，用于抑制 destroy 后的 error 事件
 const abortedChatStreams = new Set<string>()
 // 每个流的「是否正在 reasoning」状态，用于把 reasoning_content 包裹在 <think> 标签中
@@ -575,6 +584,7 @@ function isSafePath(base: string, target: string): boolean {
   const rTarget = resolve(target)
   return rTarget === rBase || rTarget.startsWith(rBase + sep)
 }
+
 // 模型工具类 handler 的模型路径校验：限制在模型目录 / 文本模型文件夹 / 图片模型文件夹内，且扩展名合法
 async function isAllowedModelPath(p: string): Promise<boolean> {
   if (!p || typeof p !== 'string' || !existsSync(p)) return false
@@ -667,24 +677,6 @@ function validateArgs(raw: string[], allowed: Set<string>, boolean: Set<string>)
     else { if (i + 1 < raw.length) out.push(raw[i + 1]); i += 2 }
   }
   return out
-}
-function killProcessTreeAsync(proc: ChildProcess): Promise<void> {
-  if (proc.pid === undefined) return Promise.resolve()
-  if (process.platform === 'win32') {
-    return new Promise((resolve) => {
-      let done = false
-      const finish = () => { if (!done) { done = true; resolve() } }
-      const timer = setTimeout(finish, 5000)
-      try {
-        const child = spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true })
-        child.on('exit', () => { clearTimeout(timer); finish() })
-        child.on('error', () => { clearTimeout(timer); finish() })
-      } catch { clearTimeout(timer); finish() }
-    })
-  } else {
-    try { process.kill(-proc.pid, 'SIGKILL') } catch { try { process.kill(proc.pid, 'SIGKILL') } catch { } }
-    return Promise.resolve()
-  }
 }
 interface AppSettings { linkOpenMode?: 'system' | 'inapp'; externalModelFolders: string[]; imageModelFolders: string[]; ttsModelFolders: string[]; asrModelFolders: string[]; ocrModelFolders: string[]; sdModelFolders: string[]; sdVaeFolders: string[]; sdLlmFolders: string[]; metricsPolling?: boolean; splashEnabled?: boolean; soundEnabled?: boolean; notificationSound?: string; chatSidebarCollapsed?: boolean; ttsEngine?: string; ttsModelPath?: string; ttsVocoderPath?: string; sttModelPath?: string; sttMmprojPath?: string; sttPrompt?: string; sttResult?: string; slashCommands?: unknown; engineReleasesCache?: Record<string, ReleaseInfo>; engineReleasesCheckedAt?: number }
 const UI_KEYS = new Set(['splashEnabled', 'soundEnabled', 'notificationSound', 'chatSidebarCollapsed', 'ttsEngine', 'ttsModelPath', 'ttsVocoderPath', 'sttModelPath', 'sttMmprojPath', 'sttPrompt', 'sttResult', 'slashCommands', 'linkOpenMode'])
@@ -845,14 +837,27 @@ function extractModelArg(args: string[]): string | null {
   }
   return null
 }
-// 模型日志缓存：主进程留存每个模型的输出块，界面刷新后可拉回历史日志（每模型限量，防内存膨胀）
-const MODEL_LOG_BUFFER_MAX = 1000
-const modelLogBuffers = new Map<string, { stream: string; text: string }[]>()
+// 模型日志有界存储与广播合帧：原生 Rust ModelLogStore（字节/条数上限 + 待广播按流合并），
+// 50ms 批量下发渲染层，替代逐 chunk 直发（降低 IPC 洪水与 JS 堆峰值）
+const modelLogStore = createModelLogStore()
+const MODEL_LOG_FLUSH_MS = 50
+const modelLogFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
+function flushModelLogBroadcast(id: string): void {
+  const t = modelLogFlushTimers.get(id)
+  if (t) { clearTimeout(t); modelLogFlushTimers.delete(id) }
+  const items = modelLogStore.takePending(id)
+  if (items.length === 0) return
+  const wins = BrowserWindow.getAllWindows().filter(w => !w.isDestroyed())
+  if (wins.length === 0) return
+  for (const it of items) {
+    for (const win of wins) win.webContents.send('model-log', { id, stream: it.stream, text: it.text })
+  }
+}
 function pushModelLog(id: string, stream: string, text: string): void {
-  let buf = modelLogBuffers.get(id)
-  if (!buf) { buf = []; modelLogBuffers.set(id, buf) }
-  buf.push({ stream, text })
-  if (buf.length > MODEL_LOG_BUFFER_MAX) buf.splice(0, buf.length - MODEL_LOG_BUFFER_MAX)
+  modelLogStore.push(id, stream, text)
+  if (!modelLogFlushTimers.has(id)) {
+    modelLogFlushTimers.set(id, setTimeout(() => flushModelLogBroadcast(id), MODEL_LOG_FLUSH_MS))
+  }
 }
 interface DownloadTask {
   id: string
@@ -1653,6 +1658,11 @@ export function cleanupRunningProcesses(): void {
   }
   sessions.clear()
   sessionsByOwner.clear()
+}
+
+/** 退出前异步收尾：终止并等待所有已登记子进程退出（由 before-quit 调用） */
+export async function cleanupProcessesBeforeQuit(): Promise<void> {
+  await terminateAllProcesses(2500)
 }
 
 export function registerIpcHandlers(): void {
@@ -3039,7 +3049,9 @@ export function registerIpcHandlers(): void {
     if (r.canceled || !r.filePaths.length) return null
     return { name: basename(r.filePaths[0]), path: r.filePaths[0] }
   })
-  ipcMain.handle('get-model-logs', (_e, id: string) => modelLogBuffers.get(String(id)) ?? [])
+  ipcMain.handle('get-model-logs', (_e, id: string) => modelLogStore.get(String(id)))
+  // 原生后端状态与 TS 回退计数（诊断用；生产默认应为 rust 且回退计数不增长）
+  ipcMain.handle('native-index-status', () => ({ status: getNativeIndexStatus(), fallbacks: getNativeFallbackStats() }))
   // ── D2 图表渲染（主进程执行：WASM 运行时含字符串求值，渲染进程 CSP 不放行，
   //    见 services/d2Service.ts 的说明；走 IPC 到 Node 环境渲染，返回自包含 SVG）──
   ipcMain.handle('render-d2', async (_e, code: string): Promise<{ svg?: string; error?: string }> => {
@@ -3139,6 +3151,12 @@ export function registerIpcHandlers(): void {
       broadcastDiagnosis(msg)
       return { success: false, error: msg }
     }
+    // 非 HTTP 占用者（其他程序/未就绪服务）HTTP 探测发现不了，用 OS 级 bind 探测兜底
+    if (opts.port && !(await isPortBindable(opts.port))) {
+      const msg = `端口 ${opts.port} 已被其他进程占用（无法绑定）。请关闭占用该端口的程序，或给这张卡换一个端口。`
+      broadcastDiagnosis(msg)
+      return { success: false, error: msg }
+    }
     if (!isSafePath(BACKEND_DIR, exePath) || !existsSync(exePath)) {
       broadcastDiagnosis(`可执行文件未找到: ${exePath}`)
       return { success: false, error: `可执行文件未找到: ${exePath}` }
@@ -3164,12 +3182,12 @@ export function registerIpcHandlers(): void {
       // basalt 的 HTTP 服务由 serve 子命令提供，形如 basalt serve --model FILE --port N
       if (kind === 'basalt' && safeArgs[0] !== 'serve') safeArgs.unshift('serve')
       const proc = spawn(exePath, safeArgs, { detached: false, stdio: 'pipe', cwd: dirname(exePath), windowsHide: false })
-      modelLogBuffers.delete(opts.id) // 新一轮启动：丢弃上一轮的日志缓存
+      registerProcess(proc, { kind: 'model', port: opts.port })
+      modelLogStore.delete(opts.id) // 新一轮启动：丢弃上一轮的日志缓存
       let prefillResetTimer: ReturnType<typeof setTimeout> | null = null
       // 就绪事件每次启动只播一次：stderr 按累积缓冲整段重解析，「listening on」那行会随
       // 后续每一块日志被重复命中，不锁的话渲染层每次都当成「刚加载完成」再报一次。
       let readyAnnounced = false
-      const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
 
       // llama-server 终端日志美化：仅作用于 console 输出，绝不改动原始 text / IPC / 解析逻辑
       const LS_TTY = !!process.stdout.isTTY
@@ -3197,94 +3215,70 @@ export function registerIpcHandlers(): void {
       }
       const styleLlamaLog = (text: string): string =>
         LS_TTY ? text.split('\n').map(lsLine).join('\n') : text
+      const errParser = createLogParser()
+      const outParser = createLogParser()
       proc.stderr?.on('data', (d) => {
         const text = d.toString()
         console.error(`${LS_PREFIX} ${styleLlamaLog(text)}`)
         pushModelLog(opts.id, 'stderr', text)
-        BrowserWindow.getAllWindows().forEach(win => {
-          if (!win.isDestroyed()) win.webContents.send('model-log', { id: opts.id, stream: 'stderr', text })
-        })
-        // 累积全部 stderr（上限 256KB），崩溃诊断需要完整日志做切片摘录；
-        // 完整行解析在下方 lines 循环中完成，这里无需保留"未处理行"
-        stderrBuf += text
-        if (stderrBuf.length > 256 * 1024) stderrBuf = stderrBuf.slice(-256 * 1024)
-        const lines = stderrBuf.split('\n')
-        // Parse prefill progress: "progress = 0.57, t = 3.02 s / 2035.72 tokens per second"
-        for (const raw of lines) {
-          const line = stripAnsi(raw.trim())
-          if (!line) continue
-          // 从 llama-server 日志解析真实的 prompt eval time（即 TTFT，prefill 完成瞬间打印）
-          const ttftM = line.match(/prompt eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*\d+\s*tokens/)
-          if (ttftM) {
-            const ttftMs = Math.round(parseFloat(ttftM[1]))
-            if (!isNaN(ttftMs) && ttftMs > 0) {
-              lastTtft.set(opts.id, ttftMs)
-              BrowserWindow.getAllWindows().forEach(win => {
-                if (!win.isDestroyed()) win.webContents.send('metrics-update', { id: opts.id, ttftMs, lastUpdated: Date.now() })
-              })
-              continue
+        // 增量行解析（Rust）：只处理本块新完成的整行，不再对累积 stderrBuf 全量重扫
+        for (const ev of errParser.push(text)) {
+          if (ev.kind === 'ttft' && ev.ttftMs) {
+            lastTtft.set(opts.id, ev.ttftMs)
+            BrowserWindow.getAllWindows().forEach(win => {
+              if (!win.isDestroyed()) win.webContents.send('metrics-update', { id: opts.id, ttftMs: ev.ttftMs, lastUpdated: Date.now() })
+            })
+          } else if (ev.kind === 'progress' && ev.progress !== undefined) {
+            const progress = ev.progress
+            if (prefillResetTimer) { clearTimeout(prefillResetTimer); prefillResetTimer = null }
+            const update: Record<string, unknown> = { id: opts.id, prefillProgress: progress }
+            BrowserWindow.getAllWindows().forEach(win => {
+              if (!win.isDestroyed()) win.webContents.send('metrics-update', update)
+            })
+            if (progress >= 1) {
+              prefillResetTimer = setTimeout(() => {
+                BrowserWindow.getAllWindows().forEach(win => {
+                  if (!win.isDestroyed()) win.webContents.send('metrics-update', { id: opts.id, prefillProgress: null })
+                })
+              }, 2000)
             }
-          }
-          const m = line.match(/progress\s*=\s*([\d.]+)/)
-          if (m) {
-            const progress = parseFloat(m[1])
-            if (!isNaN(progress) && progress >= 0 && progress <= 1) {
-              if (prefillResetTimer) { clearTimeout(prefillResetTimer); prefillResetTimer = null }
-              const update: Record<string, unknown> = { id: opts.id, prefillProgress: progress }
-              BrowserWindow.getAllWindows().forEach(win => {
-                if (!win.isDestroyed()) win.webContents.send('metrics-update', update)
-              })
-              // Clear prefillProgress 2s after completion so UI shows 100% briefly then resets
-              if (progress >= 1) {
-                prefillResetTimer = setTimeout(() => {
-                  BrowserWindow.getAllWindows().forEach(win => {
-                    if (!win.isDestroyed()) win.webContents.send('metrics-update', { id: opts.id, prefillProgress: null })
-                  })
-                }, 2000)
-              }
-            }
-          }
-          // 监听就绪：llama_server: listening on http://127.0.0.1:8080 / ASP.NET: Now listening on: http://127.0.0.1:5000
-          const readyMatch = line.match(/listening on:?\s+(https?:\/\/\S+)/i)
-          if (readyMatch && !readyAnnounced) {
+          } else if (ev.kind === 'ready' && ev.url && !readyAnnounced) {
             readyAnnounced = true
             BrowserWindow.getAllWindows().forEach(win => {
-              if (!win.isDestroyed()) win.webContents.send('model-ready', { id: opts.id, url: readyMatch[1] })
+              if (!win.isDestroyed()) win.webContents.send('model-ready', { id: opts.id, url: ev.url })
             })
           }
         }
+        // 累积 stderr 尾部（上限 256KB）供崩溃诊断摘录；不再在此处 split/正则
+        stderrBuf += text
+        if (stderrBuf.length > 256 * 1024) stderrBuf = stderrBuf.slice(-256 * 1024)
       })
       proc.stdout?.on('data', (d) => {
         const text = d.toString()
         console.log(`${LS_PREFIX} ${styleLlamaLog(text)}`)
         pushModelLog(opts.id, 'stdout', text)
-        BrowserWindow.getAllWindows().forEach(win => {
-          if (!win.isDestroyed()) win.webContents.send('model-log', { id: opts.id, stream: 'stdout', text })
-        })
-        for (const raw of text.trim().split('\n')) {
-          const line = raw.trim()
-          if (!line) continue
-          // 监听就绪：llama_server: listening on http://127.0.0.1:8080 / ASP.NET: Now listening on: http://127.0.0.1:5000
-          const readyMatch = line.match(/listening on:?\s+(https?:\/\/\S+)/i)
-          if (readyMatch && !readyAnnounced) {
+        for (const ev of outParser.push(text)) {
+          if (ev.kind === 'ready' && ev.url && !readyAnnounced) {
             readyAnnounced = true
             BrowserWindow.getAllWindows().forEach(win => {
-              if (!win.isDestroyed()) win.webContents.send('model-ready', { id: opts.id, url: readyMatch[1] })
+              if (!win.isDestroyed()) win.webContents.send('model-ready', { id: opts.id, url: ev.url })
             })
+          } else if (ev.kind === 'json' && ev.json) {
+            try {
+              const json = JSON.parse(ev.json)
+              if (json && typeof json === 'object') {
+                json.id = opts.id
+                if (json.ttft_ms !== undefined) { json.ttftMs = json.ttft_ms; delete json.ttft_ms }
+                BrowserWindow.getAllWindows().forEach(win => {
+                  if (!win.isDestroyed()) win.webContents.send('metrics-update', json)
+                })
+              }
+            } catch { /* ignore */ }
           }
-          try {
-            const json = JSON.parse(line)
-            if (json && typeof json === 'object') {
-              json.id = opts.id
-              if (json.ttft_ms !== undefined) { json.ttftMs = json.ttft_ms; delete json.ttft_ms }
-              BrowserWindow.getAllWindows().forEach(win => {
-                if (!win.isDestroyed()) win.webContents.send('metrics-update', json)
-              })
-            }
-          } catch { }
         }
       })
       proc.on('error', (err: unknown) => {
+        flushModelLogBroadcast(opts.id)
         let msg = String(err)
         if (hasErrnoCode(err) && err.code === 'UNKNOWN' && opts.backendPath.toLowerCase().includes('arm64') && process.arch !== 'arm64') {
           msg = 'Architecture mismatch: You are trying to run an ARM64 backend on an x64 system. Please delete this backend in Settings and download the x64 version.'
@@ -3308,6 +3302,7 @@ export function registerIpcHandlers(): void {
         })
       }
       proc.on('exit', (code) => {
+        flushModelLogBroadcast(opts.id)
         if (code !== 0 && runningProcesses.has(opts.id)) {
           const errorLines = stderrBuf.split('\n').filter(l => l.trim()).slice(-5).join('; ')
           const msg = `Process exited with code ${code}${errorLines ? ': ' + errorLines : ''}`
@@ -3326,6 +3321,32 @@ export function registerIpcHandlers(): void {
         setTimeout(() => {
           openChatWindow(opts.port)
         }, 2500)
+      }
+      // 启动确认：短窗口内若进程立即退出/报错（端口竞态、参数非法、缺 DLL 等），同步返回失败，
+      // 避免渲染层先显示「运行中」再被异步错误事件打回
+      const earlyFailure = await new Promise<string | null>((resolveEarly) => {
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          resolveEarly(`进程启动后立即退出（退出码 ${proc.exitCode ?? 'null'}）`)
+          return
+        }
+        let settled = false
+        const finish = (msg: string | null): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolveEarly(msg)
+        }
+        const timer = setTimeout(() => finish(null), 300)
+        proc.once('error', (err) => finish(String(err)))
+        proc.once('exit', (code) => {
+          const tail = stderrBuf.split('\n').filter(l => l.trim()).slice(-3).join('; ')
+          finish(`进程启动后立即退出（退出码 ${code}）${tail ? '：' + tail : ''}`)
+        })
+      })
+      if (earlyFailure) {
+        runningProcesses.delete(opts.id)
+        portModelInfos.delete(opts.port)
+        return { success: false, error: earlyFailure }
       }
       return { success: true, pid: proc.pid }
     } catch (err: unknown) {
@@ -3393,8 +3414,11 @@ export function registerIpcHandlers(): void {
           clearTimeout(netstatTimer)
           const pids = new Set<string>()
           for (const line of buf.split('\n')) {
-            if (!line.includes(`:${port}`) || !line.includes('LISTENING')) continue
-            const pid = line.trim().split(/\s+/).filter(Boolean).pop()
+            const cols = line.trim().split(/\s+/)
+            if (cols.length < 5 || cols[3] !== 'LISTENING') continue
+            // 精确匹配本地地址的端口后缀（避免 :80 命中 :8080）
+            if (!cols[1].endsWith(`:${port}`)) continue
+            const pid = cols[cols.length - 1]
             if (pid && pid !== '0') pids.add(pid)
           }
           if (pids.size === 0) { finish(false); return }
@@ -3405,7 +3429,7 @@ export function registerIpcHandlers(): void {
               if (--remaining === 0) finish(anyKilled)
             }, 3000)
             try {
-              const k = spawn('taskkill', ['/F', '/PID', pid], { windowsHide: true })
+              const k = spawn('taskkill', ['/F', '/T', '/PID', pid], { windowsHide: true })
               k.on('exit', () => { clearTimeout(killTimer); anyKilled = true; if (--remaining === 0) finish(anyKilled) })
               k.on('error', () => { clearTimeout(killTimer); if (--remaining === 0) finish(anyKilled) })
             } catch { clearTimeout(killTimer); if (--remaining === 0) finish(anyKilled) }
@@ -3428,9 +3452,12 @@ export function registerIpcHandlers(): void {
         hostedModelCache.delete(entry.port)
         return { success: true, detached: true }
       }
-      const tasks: Promise<unknown>[] = [killProcessTreeAsync(entry.proc)]
-      if (entry.port) { tasks.push(killByPortAsync(entry.port)); hostedModelCache.delete(entry.port) }
-      await Promise.all(tasks)
+      await killProcessTreeAsync(entry.proc)
+      if (entry.port) {
+        hostedModelCache.delete(entry.port)
+        // 仅当整树终止后进程仍未退出（未托管/异常）才按端口兜底清理
+        if (entry.proc.exitCode === null && entry.proc.signalCode === null) await killByPortAsync(entry.port)
+      }
       return { success: true }
     }
     let port = 0
@@ -3485,6 +3512,7 @@ export function registerIpcHandlers(): void {
     }
     try {
       const proc = spawn(exePath, spawnArgs, { detached: false, stdio: 'pipe', cwd: dirname(exePath), windowsHide: false })
+      registerProcess(proc, { kind: 'benchmark' })
       proc.stdout?.on('data', (d) => {
         const text = d.toString()
         BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('benchmark-log', { id: opts.id, stream: 'stdout', text }) })
@@ -3512,14 +3540,8 @@ export function registerIpcHandlers(): void {
     if (!entry) return { success: false, error: '未在运行' }
     runningBenchmarks.delete(id)
     try {
-      const pid = entry.proc.pid
-      if (pid) {
-        await new Promise<void>((resolve) => {
-          const k = spawn('taskkill', ['/F', '/PID', String(pid)], { windowsHide: true })
-          k.on('exit', () => resolve()); k.on('error', () => resolve())
-        })
-      }
-      entry.proc.kill()
+      // 统一走整树终止（原生 Job Object 优先，回退 taskkill /T /F），避免孙进程残留
+      await killProcessTreeAsync(entry.proc)
     } catch { /* ignore */ }
     return { success: true }
   })
@@ -3537,6 +3559,7 @@ export function registerIpcHandlers(): void {
     return new Promise((resolveRun) => {
       let stdout = '', stderr = '', timedOut = false
       const proc = spawn(exePath, args, { detached: false, stdio: 'pipe', cwd: dirname(exePath), windowsHide: true })
+      registerProcess(proc, { kind: 'tool' })
       const timer = setTimeout(() => { timedOut = true; killProcessTreeAsync(proc) }, timeoutMs)
       proc.stdout?.on('data', (d) => { stdout += d.toString() })
       proc.stderr?.on('data', (d) => { if (stderr.length < 256 * 1024) stderr += d.toString() })
@@ -3711,6 +3734,7 @@ export function registerIpcHandlers(): void {
       const result = await new Promise<{ code: number | null; stderr: string; timedOut: boolean }>((resolveRun) => {
         let stderr = '', timedOut = false
         const proc = spawn(exe.path!, args, { detached: false, stdio: 'pipe', cwd: dirname(exe.path!), windowsHide: true })
+        registerProcess(proc, { kind: 'tts' })
         runningTts.set(opts.id, proc)
         const timer = setTimeout(() => { timedOut = true; killProcessTreeAsync(proc) }, 180000)
         proc.stderr?.on('data', (d) => { if (stderr.length < 128 * 1024) stderr += d.toString() })
@@ -3771,6 +3795,7 @@ export function registerIpcHandlers(): void {
       const result = await new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolveRun) => {
         let stdout = '', stderr = '', timedOut = false
         const proc = spawn(exe.path!, args, { detached: false, stdio: 'pipe', cwd: dirname(exe.path!), windowsHide: true })
+        registerProcess(proc, { kind: 'stt' })
         runningStt.set(opts.id, proc)
         const timer = setTimeout(() => { timedOut = true; killProcessTreeAsync(proc) }, 300000)
         proc.stdout?.on('data', (d) => { if (stdout.length < 256 * 1024) stdout += d.toString() })
@@ -4436,7 +4461,7 @@ export function registerIpcHandlers(): void {
   // 应用退出时清掉所有 bob-live 预览进程（否则 python 进程残留占着 8420 端口）
   app.on('will-quit', () => {
     for (const rec of bobLiveProcs.values()) {
-      try { rec.proc.kill() } catch { /* ignore */ }
+      void killProcessTreeAsync(rec.proc)
     }
     bobLiveProcs.clear()
   })
@@ -4469,6 +4494,7 @@ export function registerIpcHandlers(): void {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
       bobLiveProcs.set(scriptAbs, { proc, url: '' })
+      registerProcess(proc, { kind: 'bob-live' })
       let out = ''
       let err = ''
       const timer = setTimeout(() => {
@@ -5086,6 +5112,18 @@ export function registerIpcHandlers(): void {
   }
 
   function parsePrometheusMetrics(text: string): Record<string, number> {
+    const nativeMetrics = getNativeIndexEngine()
+    if (nativeMetrics?.parsePrometheusMetrics) {
+      try {
+        const arr = nativeMetrics.parsePrometheusMetrics(text)
+        const out: Record<string, number> = {}
+        for (const m of arr) out[m.name] = m.value
+        return out
+      } catch (err) {
+        console.warn('[metrics] 原生解析失败，回退 JS 实现：', err)
+        recordNativeFallback('parsePrometheusMetrics', 'NATIVE_ERROR')
+      }
+    }
     const result: Record<string, number> = {}
     for (const line of text.split('\n')) {
       const trimmed = line.trim()
@@ -5772,6 +5810,12 @@ export function registerIpcHandlers(): void {
     return out
   }
 
+  // 从给定端口起找第一个可绑定的空闲端口（渲染层在端口冲突时自动改用并回写模板）
+  ipcMain.handle('find-free-port', async (_e, startPort: number) => {
+    const port = await findBindablePort(Number(startPort) || 8080)
+    return port > 0 ? { success: true, port } : { success: false, error: '未找到可用端口' }
+  })
+
   async function probeRemoteEndpoint(t: ProbeTarget): Promise<EndpointProbe> {
     const base = String(t.baseUrl ?? '').trim().replace(/\/+$/, '')
     if (!base) return { ok: false, engine: null, error: 'base URL 不能为空' }
@@ -6103,10 +6147,32 @@ export function registerIpcHandlers(): void {
       // 避免半开连接永久阻塞前端转圈。整体请求兜底仍为下方 300000ms。
       const IDLE_TIMEOUT_MS = 120000
       let idleTimer: ReturnType<typeof setTimeout> | null = null
+      let nativeDeltaTimer: ReturnType<typeof setTimeout> | null = null
+      let sseParser: import('./native/indexEngine').NativeChatSseParser | null = null
+      let sseParserFailed = false
+      // 原生会话 delta 节流（5ms）：文本累积在 Rust 待发缓冲，到点 take 一次下发
+      const flushNativeDelta = (): void => {
+        if (nativeDeltaTimer) { clearTimeout(nativeDeltaTimer); nativeDeltaTimer = null }
+        if (!sseParser) return
+        const d = sseParser.takePendingDelta()
+        if (d) e.sender.send(channel, { streamId, delta: d, done: false })
+      }
       let streamStarted = false
       const resetIdleTimer = (): void => {
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
         idleTimer = setTimeout(() => {
+          // 原生会话：看门狗状态以 Rust 为准（aborted 时静默忽略；idle/total 才判超时）
+          if (sseParser && !sseParserFailed) {
+            try {
+              const st = sseParser.poll(Date.now())
+              if (st === 'aborted') return
+              if (nativeDeltaTimer) { clearTimeout(nativeDeltaTimer); nativeDeltaTimer = null }
+              const d = sseParser.takePendingDelta()
+              if (d) e.sender.send(channel, { streamId, delta: d, done: false })
+              sseParser.abort()
+              activeChatParsers.delete(streamId)
+            } catch { /* ignore */ }
+          }
           req.destroy()
           chatStreamInReasoning.delete(streamId)
           chatStreamToolCalls.delete(streamId)
@@ -6138,6 +6204,51 @@ export function registerIpcHandlers(): void {
           return
         }
         let buf = ''
+        // 原生 Rust SSE 解析器（优先）：分帧/JSON 解析/reasoning 包裹/tool_calls 累积在 Rust 完成；
+        // 不可用/异常时回退下方 JS processBuf（并计入回退统计）。
+        const sseEngine = getNativeIndexEngine()
+        try { sseParser = sseEngine?.ChatSseParser ? new sseEngine.ChatSseParser(IDLE_TIMEOUT_MS, 300000) : null } catch { sseParser = null }
+        if (sseParser) activeChatParsers.set(streamId, sseParser)
+        else recordNativeFallback('chatSseParser', sseEngine ? 'NATIVE_ERROR' : 'ENGINE_UNAVAILABLE')
+        // 解析器事件处理（原生路径）：与下方 JS 分支语义一致
+        const handleSseEvent = (ev: import('./native/indexEngine').NativeSseEvent): void => {
+          if (ev.kind === 'timings' && ev.decodeTps != null) { apiDecodeTokS = ev.decodeTps; return }
+          if (ev.kind === 'usage') {
+            lastUsage = { promptTokens: ev.promptTokens ?? 0, completionTokens: ev.completionTokens ?? 0 }
+            if (!endMetricsPromise) {
+              endMetricsPromise = httpGetText(`http://127.0.0.1:${port}/metrics`)
+                .then(raw => {
+                  const prom = parsePrometheusMetrics(raw)
+                  return { decodeTokS: prom['llamacpp:predicted_tokens_seconds'], completionTokens: lastUsage?.completionTokens }
+                })
+                .catch(() => ({ completionTokens: lastUsage?.completionTokens }))
+            }
+            return
+          }
+          if (ev.kind === 'delta' && ev.text) {
+            if (firstTokenTime === null) {
+              firstTokenTime = Date.now() - streamStartTime
+              if (firstTokenTime > 0) {
+                for (const [mid, entry] of runningProcesses) {
+                  if (entry.port !== port) continue
+                  lastRealTtft.set(mid, firstTokenTime)
+                  break
+                }
+              }
+            }
+            queueStreamDelta(streamId, ev.text)
+            return
+          }
+          if (ev.kind === 'tool_progress' && ev.names && ev.names.length > 0) {
+            const sig = ev.names.join('|')
+            if (sig !== chatStreamToolProgress.get(streamId)) {
+              chatStreamToolProgress.set(streamId, sig)
+              e.sender.send(channel, { streamId, done: false, toolCallsProgress: ev.names.map(n => ({ name: n })) })
+            }
+            return
+          }
+          if (ev.kind === 'finish_reason' && ev.finishReason) lastFinishReason = ev.finishReason
+        }
         // SSE 事件解析：处理 buf 中以 \n\n 分隔的事件
         function processBuf() {
           let idx: number
@@ -6239,20 +6350,68 @@ export function registerIpcHandlers(): void {
         res.on('data', (chunk: Buffer) => {
           if (!streamStarted) { streamStarted = true; resetIdleTimer() }
           else { resetIdleTimer() }
-          buf += chunk.toString()
-          processBuf()
+          const text = chunk.toString()
+          if (sseParser && !sseParserFailed) {
+            try {
+              const evs = sseParser.pushSession(text, Date.now())
+              for (const ev of evs) handleSseEvent(ev)
+              if (sseParser.pendingLen() > 0) {
+                if (firstTokenTime === null) {
+                  firstTokenTime = Date.now() - streamStartTime
+                  if (firstTokenTime > 0) {
+                    for (const [mid, entry] of runningProcesses) {
+                      if (entry.port !== port) continue
+                      lastRealTtft.set(mid, firstTokenTime)
+                      break
+                    }
+                  }
+                }
+                if (!nativeDeltaTimer) nativeDeltaTimer = setTimeout(flushNativeDelta, 5)
+              }
+            } catch (err) {
+              // 禁止静默失败：记录回退并切到 JS 解析剩余数据
+              sseParserFailed = true
+              console.warn('[chat-sse] 原生解析异常，回退 JS 解析：', err)
+              recordNativeFallback('chatSseParser', 'NATIVE_ERROR')
+              activeChatParsers.delete(streamId)
+              buf += text
+              processBuf()
+            }
+          } else {
+            buf += text
+            processBuf()
+          }
         })
         res.on('end', () => {
           clearIdleTimer()
-          // 处理缓冲区中可能残留的未以 \n\n 结尾的 SSE 事件（如 usage chunk）
-          if (buf.trim()) {
-            buf += '\n\n'
-            processBuf()
+          const nativeEnd = sseParser !== null && !sseParserFailed
+          if (nativeEnd && sseParser) {
+            // 原生路径：处理残留事件、补全 </think>（进待发缓冲）、取回完整 tool_calls
+            try {
+              const fin = sseParser.finishSession(Date.now())
+              for (const ev of fin.events) handleSseEvent(ev)
+              const acc = fin.toolCalls.map((tc, i) => ({
+                index: i, id: tc.id, type: 'function',
+                function: { name: tc.name, arguments: tc.arguments }
+              }))
+              if (acc.length > 0) chatStreamToolCalls.set(streamId, acc)
+              flushNativeDelta()
+            } catch (err) {
+              console.warn('[chat-sse] 原生 finish 异常：', err)
+              recordNativeFallback('chatSseParser', 'NATIVE_ERROR')
+            }
+            activeChatParsers.delete(streamId)
+          } else {
+            // 处理缓冲区中可能残留的未以 \n\n 结尾的 SSE 事件（如 usage chunk）
+            if (buf.trim()) {
+              buf += '\n\n'
+              processBuf()
+            }
           }
           // 先把节流队列里残留的内容 flush 出去，保证内容顺序正确
           flushStreamNow(streamId)
-          // 如果流结束时 <think> 尚未闭合，补上闭合标签（同样经队列发送，避免乱序）
-          const wasInReasoning = chatStreamInReasoning.get(streamId) ?? false
+          // 如果流结束时 <think> 尚未闭合，补上闭合标签（原生路径由 parser.finish 负责）
+          const wasInReasoning = !nativeEnd && (chatStreamInReasoning.get(streamId) ?? false)
           if (wasInReasoning) {
             queueStreamDelta(streamId, '</think>')
             flushStreamNow(streamId)
@@ -6347,6 +6506,8 @@ export function registerIpcHandlers(): void {
       })
       req.on('error', (err) => {
         clearIdleTimer()
+        if (nativeDeltaTimer) { clearTimeout(nativeDeltaTimer); nativeDeltaTimer = null }
+        activeChatParsers.delete(streamId)
         chatStreamInReasoning.delete(streamId)
         chatStreamToolCalls.delete(streamId)
         chatStreamToolProgress.delete(streamId)
@@ -6362,6 +6523,15 @@ export function registerIpcHandlers(): void {
       // 流式生成可能很久，给一个较长的超时（5 分钟），超时则中止
       req.setTimeout(300000, () => {
         clearIdleTimer()
+        if (nativeDeltaTimer) { clearTimeout(nativeDeltaTimer); nativeDeltaTimer = null }
+        if (sseParser && !sseParserFailed) {
+          try {
+            const d = sseParser.takePendingDelta()
+            if (d) e.sender.send(channel, { streamId, delta: d, done: false })
+            sseParser.abort()
+          } catch { /* ignore */ }
+          activeChatParsers.delete(streamId)
+        }
         req.destroy()
         chatStreamInReasoning.delete(streamId)
         chatStreamToolCalls.delete(streamId)
@@ -6379,6 +6549,12 @@ export function registerIpcHandlers(): void {
 
   // --- chat-stream-abort (中止一个进行中的聊天流) ---
   ipcMain.handle('chat-stream-abort', (_e, streamId: string) => {
+    // 取消传播到原生 SSE 会话（丢弃待发 delta，后续 push 不再产出）
+    const parser = activeChatParsers.get(streamId)
+    if (parser) {
+      try { parser.abort() } catch { /* ignore */ }
+      activeChatParsers.delete(streamId)
+    }
     const req = activeChatStreams.get(streamId)
     if (req) {
       abortedChatStreams.add(streamId)
@@ -7688,6 +7864,21 @@ export function registerIpcHandlers(): void {
   // 大文件专用：只读头部若干字节做二进制/编码嗅探（与 readFileContent 返回形状一致，content 恒空）。
   // 避免 >32MiB 文件被完整同步读入内存、嗅探完随即丢弃再流式重读。
   function readFileHead(filePath: string, bytes: number): { content: string; encoding: string; fileExists: boolean; binary?: boolean } {
+    const headEngine = getNativeIndexEngine()
+    if (headEngine?.readFileHead) {
+      let r: import('./native/indexEngine').NativeReadHeadResult | null = null
+      try { r = headEngine.readFileHead(filePath, bytes) } catch (err) {
+        console.warn('[file] 原生头部嗅探失败，回退 JS 实现：', err)
+        recordNativeFallback('readFileHead', 'NATIVE_ERROR')
+      }
+      if (r && !r.fallback) {
+        if (r.error) throw new Error(r.error)
+        return { content: '', encoding: r.encoding, fileExists: r.fileExists, ...(r.binary ? { binary: true } : {}) }
+      }
+      if (r?.fallback) recordNativeFallback('readFileHead', 'UNSUPPORTED_INPUT')
+    } else {
+      recordNativeFallback('readFileHead', 'ENGINE_UNAVAILABLE')
+    }
     let fd: number | null = null
     try {
       fd = openSync(filePath, 'r')
@@ -7704,6 +7895,21 @@ export function registerIpcHandlers(): void {
   }
 
   function readFileContent(filePath: string): { content: string; encoding: string; fileExists: boolean; binary?: boolean } {
+    const contentEngine = getNativeIndexEngine()
+    if (contentEngine?.readFileContent) {
+      let r: import('./native/indexEngine').NativeReadContentResult | null = null
+      try { r = contentEngine.readFileContent(filePath) } catch (err) {
+        console.warn('[file] 原生读取失败，回退 JS 实现：', err)
+        recordNativeFallback('readFileContent', 'NATIVE_ERROR')
+      }
+      if (r && !r.fallback) {
+        if (r.error) throw new Error(r.error)
+        return { content: r.content, encoding: r.encoding, fileExists: r.fileExists, ...(r.binary ? { binary: true } : {}) }
+      }
+      if (r?.fallback) recordNativeFallback('readFileContent', 'UNSUPPORTED_INPUT')
+    } else {
+      recordNativeFallback('readFileContent', 'ENGINE_UNAVAILABLE')
+    }
     try {
       const buf = readFileSync(filePath)
       const { binary, encoding } = analyzeBuffer(buf)
@@ -8236,6 +8442,24 @@ export function registerIpcHandlers(): void {
       if (!isAgentPathInScope(resolve(filePath))) {
         return { success: false, error: '写入被拒绝：目标路径不在工作区/应用范围内，请改用工作区内的相对路径。' }
       }
+      // 原生 Rust 原子写入：统一编码嗅探（BOM/无 BOM UTF-16LE 均保留）+ 临时文件 rename 覆盖（失败回退直接写）
+      const writeEngine = getNativeIndexEngine()
+      if (writeEngine?.writeFileAtomic) {
+        try {
+          const r = writeEngine.writeFileAtomic(filePath, content)
+          if (r.success) {
+            recordFileSnapshot(filePath)
+            return { success: true }
+          }
+          if (r.errorCode === 'E_PERMISSION_DENIED') return { success: false, error: r.error ?? '不支持 UNC 路径' }
+          return { success: false, error: `写入失败：${r.error ?? 'unknown'}` }
+        } catch (err) {
+          console.warn('[file] 原生写入失败，回退 JS 实现：', err)
+          recordNativeFallback('writeFileAtomic', 'NATIVE_ERROR')
+        }
+      } else {
+        recordNativeFallback('writeFileAtomic', 'ENGINE_UNAVAILABLE')
+      }
       mkdirSync(dirname(filePath), { recursive: true })
       // 检测原文件编码并保留
       let encoding: string = 'utf8'
@@ -8293,119 +8517,6 @@ export function registerIpcHandlers(): void {
   })
 
   // ── Agent Code: glob / grep ──
-  const GLOB_GREP_IGNORE_DIRS = new Set(['.git', 'node_modules'])
-
-  // gitignore 单一真源：读取项目根 .gitignore，作为 ListDir/Grep 过滤依据
-  // （参考 grok-build 的 gitignore.rs：屏蔽项以项目 .gitignore 为权威，而非硬编码目录名）。
-  const gitignoreCache = new Map<string, { patterns: GitignorePattern[]; mtime: number }>()
-  interface GitignorePattern { negated: boolean; re: RegExp; anchored: boolean }
-  function parseGitignoreLine(line: string): GitignorePattern | null {
-    let s = line.trim()
-    if (!s || s.startsWith('#')) return null
-    let negated = false
-    if (s.startsWith('!')) { negated = true; s = s.slice(1).trim() }
-    const anchored = s.startsWith('/')
-    s = s.replace(/^\/+/, '')
-    if (!s) return null
-    // 转为正则：支持 ** * ? 并保留 /
-    let re = ''
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i]!
-      if (c === '*') {
-        if (s[i + 1] === '*') {
-          // ** 匹配任意层（含 /）
-          re += '.*'
-          i++
-          if (s[i + 1] === '/') i++ // 吃掉 **/ 的斜杠
-        } else {
-          re += '[^/]*'
-        }
-      } else if (c === '?') re += '[^/]'
-      else if ('+^${}()|[]\\.'.includes(c)) re += '\\' + c
-      else re += c
-    }
-    // 以 / 结尾表示只匹配目录；这里统一按「路径段」匹配，宽松处理
-    return { negated, anchored, re: new RegExp('^(?:.*/)?' + re + '(?:/.*)?$') }
-  }
-  function loadGitignorePatterns(root: string): GitignorePattern[] {
-    const igPath = join(root, '.gitignore')
-    try {
-      const st = statSync(igPath)
-      const cached = gitignoreCache.get(root)
-      if (cached && cached.mtime === st.mtimeMs) return cached.patterns
-      const text = readFileSync(igPath, 'utf-8')
-      const patterns = text.split('\n').map(parseGitignoreLine).filter((p): p is GitignorePattern => !!p)
-      gitignoreCache.set(root, { patterns, mtime: st.mtimeMs })
-      return patterns
-    } catch { return [] }
-  }
-  function isGitignored(relPath: string, patterns: GitignorePattern[]): boolean {
-    if (patterns.length === 0) return false
-    const p = relPath.split('\\').join('/')
-    let ignored = false
-    for (const pat of patterns) {
-      if (pat.re.test(p)) ignored = !pat.negated
-    }
-    return ignored
-  }
-
-  function escapeRe(s: string): string {
-    return s.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-  }
-
-  // 把 glob 模式转换为正则（支持 ** * ? {a,b} [abc]）
-  function globToRegExp(pattern: string): RegExp {
-    let re = ''
-    for (let i = 0; i < pattern.length; i++) {
-      const c = pattern[i]!
-      if (c === '*') {
-        if (pattern[i + 1] === '*') {
-          re += '.*' // ** 匹配任意（含 /）
-          i++
-          if (pattern[i + 1] === '/') i++ // 跳过 **/ 中的 /
-        } else {
-          re += '[^/]*' // * 不匹配 /
-        }
-      } else if (c === '?') {
-        re += '[^/]'
-      } else if (c === '{') {
-        const end = pattern.indexOf('}', i)
-        if (end > i) {
-          re += '(' + pattern.slice(i + 1, end).split(',').map(escapeRe).join('|') + ')'
-          i = end
-        } else {
-          re += escapeRe(c)
-        }
-      } else if (c === '[') {
-        const end = pattern.indexOf(']', i)
-        if (end > i) {
-          let cls = pattern.slice(i + 1, end)
-          if (cls[0] === '!') cls = '^' + cls.slice(1)
-          re += '[' + cls + ']'
-          i = end
-        } else {
-          re += escapeRe(c)
-        }
-      } else {
-        re += escapeRe(c)
-      }
-    }
-    return new RegExp('^' + re + '$')
-  }
-
-  // 安全读取文本：跳过超大文件与二进制文件（含空字节）
-  function readTextSafe(filePath: string, maxBytes: number): string | null {
-    try {
-      const st = statSync(filePath)
-      if (st.size > maxBytes) return null
-      const buf = readFileSync(filePath)
-      if (buf.includes(0)) return null // 二进制
-      return buf.toString('utf8')
-    } catch {
-      return null
-    }
-  }
-
   const handleGlob = async (opts: { pattern: string; path: string; limit?: number }): Promise<{ success: boolean; filenames?: string[]; numFiles?: number; truncated?: boolean; timedOut?: boolean; error?: string }> => {
     try {
       if (!opts || !opts.path) return { success: false, error: '缺少搜索目录' }
@@ -8437,6 +8548,29 @@ export function registerIpcHandlers(): void {
       const isExplicitRecursive = opts.pattern.includes('**')
       if (!hasSep && !isExplicitRecursive) {
         effectivePattern = '**/' + opts.pattern
+      }
+      // 原生 Rust 遍历/匹配（libuv 线程池异步，不阻塞主进程）；不可用/失败回退下方 JS 实现
+      const nativeGlob = getNativeIndexEngine()
+      if (nativeGlob?.globSearch) {
+        try {
+          const r = await nativeGlob.globSearch({ root: opts.path, pattern: effectivePattern, limit, timeoutMs: GLOB_TIMEOUT_MS })
+          if (r && !r.fallback) {
+            if (!r.success) return { success: false, error: r.error ?? r.errorCode ?? '搜索失败' }
+            return {
+              success: true,
+              filenames: r.filenames ?? [],
+              numFiles: r.numFiles ?? 0,
+              truncated: r.truncated === true,
+              timedOut: r.timedOut === true
+            }
+          }
+          recordNativeFallback('glob', r?.fallback ? 'UNSUPPORTED_INPUT' : 'NATIVE_ERROR')
+        } catch (err) {
+          console.warn('[glob] 原生执行失败，回退 JS 实现：', err)
+          recordNativeFallback('glob', 'NATIVE_ERROR')
+        }
+      } else {
+        recordNativeFallback('glob', 'ENGINE_UNAVAILABLE')
       }
       const re = globToRegExp(effectivePattern)
       const giPatterns = loadGitignorePatterns(opts.path)
@@ -8490,35 +8624,59 @@ export function registerIpcHandlers(): void {
       if (!existsSync(resolved)) return { success: false, error: '目录不存在' }
       const stat = statSync(resolved)
       if (!stat.isDirectory()) return { success: false, error: '路径不是目录' }
-      const entries = readdirSync(resolved, { withFileTypes: true })
-      // 默认排除：版本控制/依赖/构建产物等无分析价值的重目录与隐藏文件（兜底），
-      // 并叠加项目 .gitignore 的忽略项（gitignore 单一真源，参考 grok-build）。
-      const LISTDIR_IGNORE = new Set(['.git', 'node_modules', '__pycache__', 'dist', 'build', '.next', '.idea', '.vscode', 'target', 'bin', 'obj'])
-      const giPatterns = loadGitignorePatterns(resolved)
-      const children = entries
-        .filter(e => {
-          if (!(e.isDirectory() || e.isFile())) return false
-          if (LISTDIR_IGNORE.has(e.name)) return false
-          if (e.name.startsWith('.')) return false
-          if (giPatterns.length && isGitignored(e.name, giPatterns)) return false
-          return true
-        })
-        .map(e => {
-          const isDir = e.isDirectory()
-          let fileCount = 0
-          let size: number | undefined
-          if (isDir) {
-            try { fileCount = readdirSync(join(resolved, e.name)).length } catch { }
+      let children: { name: string; isDir: boolean; fileCount: number; size?: number }[]
+      const nativeFs = getNativeIndexEngine()
+      let nativeEntries: { name: string; isDir: boolean; fileCount: number; size?: number | null }[] | null = null
+      if (nativeFs?.listDir) {
+        try {
+          const r = await nativeFs.listDir(resolved)
+          if (r && !r.fallback) {
+            if (!r.success) return { success: false, error: r.error ?? r.errorCode ?? '列出目录失败' }
+            nativeEntries = r.entries ?? []
           } else {
-            try { size = statSync(join(resolved, e.name)).size } catch { }
+            recordNativeFallback('listDir', r?.fallback ? 'UNSUPPORTED_INPUT' : 'NATIVE_ERROR')
           }
-          return { name: e.name, isDir, fileCount, size }
-        })
-        .sort((a, b) => {
-          if (a.isDir && !b.isDir) return -1
-          if (!a.isDir && b.isDir) return 1
-          return a.name.localeCompare(b.name)
-        })
+        } catch (err) {
+          console.warn('[listDir] 原生执行失败，回退 JS 实现：', err)
+          recordNativeFallback('listDir', 'NATIVE_ERROR')
+          nativeEntries = null
+        }
+      } else {
+        recordNativeFallback('listDir', 'ENGINE_UNAVAILABLE')
+      }
+      if (nativeEntries) {
+        children = nativeEntries.map(e => ({ name: e.name, isDir: e.isDir, fileCount: e.fileCount, size: e.size ?? undefined }))
+      } else {
+        const entries = readdirSync(resolved, { withFileTypes: true })
+        // 默认排除：版本控制/依赖/构建产物等无分析价值的重目录与隐藏文件（兜底），
+        // 并叠加项目 .gitignore 的忽略项（gitignore 单一真源，参考 grok-build）。
+        const LISTDIR_IGNORE = new Set(['.git', 'node_modules', '__pycache__', 'dist', 'build', '.next', '.idea', '.vscode', 'target', 'bin', 'obj'])
+        const giPatterns = loadGitignorePatterns(resolved)
+        children = entries
+          .filter(e => {
+            if (!(e.isDirectory() || e.isFile())) return false
+            if (LISTDIR_IGNORE.has(e.name)) return false
+            if (e.name.startsWith('.')) return false
+            if (giPatterns.length && isGitignored(e.name, giPatterns)) return false
+            return true
+          })
+          .map(e => {
+            const isDir = e.isDirectory()
+            let fileCount = 0
+            let size: number | undefined
+            if (isDir) {
+              try { fileCount = readdirSync(join(resolved, e.name)).length } catch { }
+            } else {
+              try { size = statSync(join(resolved, e.name)).size } catch { }
+            }
+            return { name: e.name, isDir, fileCount, size }
+          })
+      }
+      children.sort((a, b) => {
+        if (a.isDir && !b.isDir) return -1
+        if (!a.isDir && b.isDir) return 1
+        return a.name.localeCompare(b.name)
+      })
       const MAX_ITEMS = 1000
       const truncated = children.length > MAX_ITEMS
       return { success: true, entries: children.slice(0, MAX_ITEMS), truncated, total: children.length }
@@ -8529,193 +8687,40 @@ export function registerIpcHandlers(): void {
   ipcInternal.handleListDir = handleListDir
   ipcMain.handle('list-dir', (_e, dirPath) => handleListDir(dirPath))
 
-  const DEFAULT_MAX_CHARS_PER_LINE = 1_000
-  const TYPE_GLOB_MAP: Record<string, string> = {
-    py: '*.py', js: '*.js', ts: '*.{ts,tsx}', 'c++': '*.{cpp,cc,cxx}',
-    cpp: '*.{cpp,cc,cxx}', cc: '*.{cpp,cc,cxx}', c: '*.{c,h}',
-    h: '*.{c,h}', java: '*.java', rs: '*.rs', rust: '*.rs',
-    go: '*.go', css: '*.css', html: '*.html', json: '*.json',
-    md: '*.md', markdown: '*.md', yaml: '*.{yaml,yml}', yml: '*.{yaml,yml}',
-    toml: '*.toml', xml: '*.xml', sql: '*.sql', sh: '*.sh',
-    bash: '*.sh', ps1: '*.ps1', powershell: '*.ps1', dockerfile: 'Dockerfile',
-    makefile: 'Makefile', gitignore: '.gitignore',
-  }
-
-  // 敏感文件过滤（glob / grep 共用单一名单，借鉴 Reasonix 的 secrets.ProtectSensitiveFiles）：
-  // 命中的密钥/凭证类文件不进入结果；grep 会读取文件内容，若命中 .env / 私钥
-  // 会把它的值展示进上下文，风险更高，必须剔除。更新名单只改这一处。
-  const SENSITIVE_FILES = new Set([
-    '.env', '.env.local', '.env.development', '.env.production', '.env.example',
-    'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'known_hosts',
-    'credentials.json', 'credentials.yml', 'credentials.yaml',
-    '.npmrc', '.pypirc', '.netrc', '*.key', '*.pem', '*.p12', '*.pfx', '*.keystore', '*.jks'
-  ])
-  function matchSimple(name: string, pat: string): boolean {
-    if (!pat.includes('*')) return name === pat
-    const prefix = pat.slice(0, pat.indexOf('*'))
-    const suffix = pat.slice(pat.indexOf('*') + 1)
-    return name.startsWith(prefix) && (suffix === '' || name.endsWith(suffix))
-  }
-  function isSensitiveName(name: string): boolean {
-    if (SENSITIVE_FILES.has(name)) return true
-    return [...SENSITIVE_FILES].some(p => p.includes('*') && matchSimple(name, p))
-  }
-
-  /** 截断过长的行 */
-  function trimLine(line: string, maxChars: number): string {
-    if (line.length <= maxChars) return line
-    return line.slice(0, maxChars) + ` [... truncated ${line.length - maxChars} chars]`
-  }
-
   const handleGrep = async (opts: { pattern: string; path: string; glob?: string; output_mode?: string; head_limit?: number; '-i'?: boolean; context?: number; '-n'?: boolean; type?: string; timeout_seconds?: number }): Promise<{ success: boolean; content?: string; numFiles?: number; truncated?: boolean; timedOut?: boolean; error?: string }> => {
     // timeout_seconds 可调（借鉴 Reasonix grep 的 timeout_seconds，1-30s 封顶）。
-    // JS 版遍历/匹配全程同步不让出事件循环，上限过长会让主进程长时间无响应，故收到 30s；
-    // 更大规模的搜索应使用 rg 版（异步进程、可中断）。
+    // 搜索走原生 Rust 内核（libuv 线程池执行，不阻塞主进程）；原生不可用或正则语法不支持时回退 JS 实现。
     const DEFAULT_GREP_TIMEOUT_MS = 20_000
     const reqSec = typeof opts.timeout_seconds === 'number' && opts.timeout_seconds > 0 ? opts.timeout_seconds : 0
     const timeoutMs = reqSec > 0
       ? Math.min(Math.max(reqSec * 1000, 1000), 30_000)
       : DEFAULT_GREP_TIMEOUT_MS
-    let timedOut = false
-    // 同步遍历/逐文件匹配全程不让出事件循环，setTimeout 置标志永远不会触发，
-    // 改用截止时间在循环内主动比较，超时后返回部分结果。
-    const grepDeadline = Date.now() + timeoutMs
-    const checkGrepTimeout = (): boolean => {
-      if (!timedOut && Date.now() > grepDeadline) timedOut = true
-      return timedOut
-    }
-
-    const returnResult = (result: { success: boolean; content?: string; numFiles?: number; truncated?: boolean; error?: string }) => {
-      return { ...result, timedOut }
-    }
-
     try {
-      if (!opts || !opts.path) return returnResult({ success: false, error: '缺少搜索目录' })
+      if (!opts || !opts.path) return { success: false, error: '缺少搜索目录', timedOut: false }
       opts.path = resolveAgentPath(opts.path)
-      if (opts.path.startsWith('\\\\') || opts.path.startsWith('//')) return returnResult({ success: false, error: '不支持 UNC 路径' })
-      if (confineRead(opts.path)) return returnResult({ success: false, error: '不允许访问系统/敏感目录' })
-      if (!existsSync(opts.path)) return returnResult({ success: false, error: '目录不存在' })
-      const root = opts.path
+      if (opts.path.startsWith('\\\\') || opts.path.startsWith('//')) return { success: false, error: '不支持 UNC 路径', timedOut: false }
+      if (confineRead(opts.path)) return { success: false, error: '不允许访问系统/敏感目录', timedOut: false }
+      if (!existsSync(opts.path)) return { success: false, error: '目录不存在', timedOut: false }
       const mode = (opts.output_mode || 'files_with_matches') as 'content' | 'files_with_matches' | 'count'
       const headLimit = opts.head_limit === undefined ? 250 : opts.head_limit
       const flags = opts['-i'] ? 'i' : ''
-      let regex: RegExp
-      try { regex = new RegExp(opts.pattern, flags) } catch (e) { return returnResult({ success: false, error: `无效正则：${e instanceof Error ? e.message : String(e)}` }) }
+      try { new RegExp(opts.pattern, flags) } catch (e) { return { success: false, error: `无效正则：${e instanceof Error ? e.message : String(e)}`, timedOut: false } }
       let globPattern = opts.glob
-      if (!globPattern && opts.type && TYPE_GLOB_MAP[opts.type]) {
-        globPattern = TYPE_GLOB_MAP[opts.type]
-      }
-      const globRe = globPattern ? globToRegExp(globPattern) : null
-      const ctx = opts.context ?? 0
-      const showLineNumbers = opts['-n'] !== false
-      const maxBytes = 5 * 1024 * 1024
-
-      const files: string[] = []
-      const giPatterns = loadGitignorePatterns(root)
-      const walk = (dir: string) => {
-        if (files.length >= 20000) return
-        let entries: any[]
-        try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
-        for (const e of entries) {
-          if (checkGrepTimeout()) return
-          const full = join(dir, e.name)
-          const rel = relative(root, full).split('\\').join('/')
-          if (isGitignored(rel, giPatterns)) continue
-          if (e.isDirectory()) {
-            if (GLOB_GREP_IGNORE_DIRS.has(e.name)) continue
-            walk(full)
-          } else if (e.isFile()) {
-            if (globRe && !globRe.test(rel)) continue
-            if (isSensitiveName(e.name)) continue
-            files.push(full)
-          }
-        }
-      }
-      const rootStat = statSync(root)
-      if (rootStat.isFile()) {
-        if ((!globRe || globRe.test(basename(root))) && !isSensitiveName(basename(root))) files.push(root)
-      } else {
-        walk(root)
-      }
-      if (timedOut) return returnResult({ success: true, content: '搜索超时，返回部分结果。请缩小搜索范围或使用更具体的参数。', numFiles: 0, truncated: true })
-
-      // 精确匹配检测：收集 headLimit+1 个结果，区分 exact-fit vs truncation
-      const processLimit = headLimit === 0 ? Infinity : headLimit + 1
-
-      if (mode === 'files_with_matches') {
-        const matched: string[] = []
-        for (const f of files) {
-          if (checkGrepTimeout()) break
-          if (headLimit !== 0 && matched.length >= processLimit) break
-          const text = readTextSafe(f, maxBytes)
-          if (text === null) continue
-          if (text.split('\n').some(l => regex.test(l))) matched.push(f)
-        }
-        const truncated = headLimit !== 0 && matched.length > headLimit
-        const items = headLimit === 0 ? matched : matched.slice(0, headLimit)
-        return returnResult({
-          success: true,
-          numFiles: items.length,
-          truncated,
-          content: items.length ? `Found ${items.length} file(s):\n${items.join('\n')}${truncated ? '\n(结果已截断)' : ''}` : 'No files found.'
-        })
-      }
-
-      if (mode === 'count') {
-        const lines: string[] = []
-        let total = 0
-        for (const f of files) {
-          if (checkGrepTimeout()) break
-          if (headLimit !== 0 && lines.length >= processLimit) break
-          const text = readTextSafe(f, maxBytes)
-          if (text === null) continue
-          const c = text.split('\n').filter(l => regex.test(l)).length
-          if (c > 0) { lines.push(`${f}:${c}`); total += c }
-        }
-        const truncated = headLimit !== 0 && lines.length > headLimit
-        const items = headLimit === 0 ? lines : lines.slice(0, headLimit)
-        return returnResult({
-          success: true,
-          numFiles: items.length,
-          truncated,
-          content: `Found ${total} matches across ${items.length} file(s):\n${items.join('\n')}${truncated ? '\n(结果已截断)' : ''}`
-        })
-      }
-
-      // content 模式
-      const outLines: string[] = []
-      let fileCount = 0
-      for (const f of files) {
-        if (checkGrepTimeout()) break
-        if (headLimit !== 0 && outLines.length >= processLimit) break
-        const text = readTextSafe(f, maxBytes)
-        if (text === null) continue
-        const fileLines = text.split('\n')
-        const wanted = new Set<number>()
-        for (let i = 0; i < fileLines.length; i++) {
-          if (regex.test(fileLines[i]!)) {
-            for (let j = Math.max(0, i - ctx); j <= Math.min(fileLines.length - 1, i + ctx); j++) wanted.add(j)
-          }
-        }
-        if (wanted.size === 0) continue
-        fileCount++
-        const sorted = [...wanted].sort((a, b) => a - b)
-        for (const idx of sorted) {
-          const line = trimLine(fileLines[idx]!, DEFAULT_MAX_CHARS_PER_LINE)
-          outLines.push(showLineNumbers ? `${f}:${idx + 1}:${line}` : `${f}:${line}`)
-        }
-        if (headLimit !== 0 && outLines.length >= processLimit) break
-      }
-      const truncated = headLimit !== 0 && outLines.length > headLimit
-      const items = headLimit === 0 ? outLines : outLines.slice(0, headLimit)
-      return returnResult({
-        success: true,
-        numFiles: fileCount,
-        truncated,
-        content: items.length ? `${items.join('\n')}${truncated ? '\n(结果已截断)' : ''}` : 'No matches found.'
+      if (!globPattern && opts.type && TYPE_GLOB_MAP[opts.type]) globPattern = TYPE_GLOB_MAP[opts.type]
+      return await handleGrepCore({
+        root: opts.path,
+        pattern: opts.pattern,
+        ...(globPattern ? { globPattern } : {}),
+        outputMode: mode,
+        headLimit,
+        ignoreCase: !!opts['-i'],
+        context: opts.context ?? 0,
+        showLineNumbers: opts['-n'] !== false,
+        timeoutMs,
+        maxBytes: 5 * 1024 * 1024
       })
     } catch (e) {
-      return returnResult({ success: false, error: `搜索失败：${e instanceof Error ? e.message : String(e)}` })
+      return { success: false, error: `搜索失败：${e instanceof Error ? e.message : String(e)}`, timedOut: false }
     }
   }
   ipcInternal.handleGrep = handleGrep
@@ -8897,15 +8902,32 @@ export function registerIpcHandlers(): void {
 
   // ── Agent Code 输入框 @ 文件补全：递归扁平列举工作区全部文件（带上限保护）──
   // 跳过 .git / node_modules 等噪声目录；仅收集文件（不含目录）。
-  ipcMain.handle('list-flat-files', (_e, dir: string, opts?: { maxDepth?: number; maxFiles?: number }): { success: boolean; files?: { name: string; path: string; relPath: string }[]; truncated?: boolean; total?: number; error?: string } => {
+  ipcMain.handle('list-flat-files', async (_e, dir: string, opts?: { maxDepth?: number; maxFiles?: number }): Promise<{ success: boolean; files?: { name: string; path: string; relPath: string }[]; truncated?: boolean; total?: number; error?: string }> => {
     try {
       if (!dir || !existsSync(dir)) return { success: false, error: '目录不存在' }
       // 路径安全：防止通过异常路径遍历越出工作区
       if (!isSafePath(dir, dir)) return { success: false, error: '访问被拒绝' }
       const maxDepth = Math.max(1, Math.min(opts?.maxDepth ?? 12, 32))
       const maxFiles = Math.max(100, Math.min(opts?.maxFiles ?? 3000, 20000))
-      const SKIP = new Set(['.git', 'node_modules', '.hg', '.svn', 'dist', 'build', 'out', '.cache'])
       const root = resolve(dir)
+      // 原生 Rust 递归列举（libuv 线程池异步）；不可用/失败回退 JS 实现
+      const nativeFs = getNativeIndexEngine()
+      if (nativeFs?.listFlatFiles) {
+        try {
+          const r = await nativeFs.listFlatFiles({ root, maxDepth, maxFiles, timeoutMs: 10_000 })
+          if (r && !r.fallback) {
+            if (!r.success) return { success: false, error: r.error ?? r.errorCode ?? '列举文件失败' }
+            return { success: true, files: r.files ?? [], truncated: r.truncated === true, total: r.total ?? 0 }
+          }
+          recordNativeFallback('listFlatFiles', r?.fallback ? 'UNSUPPORTED_INPUT' : 'NATIVE_ERROR')
+        } catch (err) {
+          console.warn('[listFlatFiles] 原生执行失败，回退 JS 实现：', err)
+          recordNativeFallback('listFlatFiles', 'NATIVE_ERROR')
+        }
+      } else {
+        recordNativeFallback('listFlatFiles', 'ENGINE_UNAVAILABLE')
+      }
+      const SKIP = new Set(['.git', 'node_modules', '.hg', '.svn', 'dist', 'build', 'out', '.cache'])
       const files: { name: string; path: string; relPath: string }[] = []
       let truncated = false
       const walk = (cur: string, depth: number) => {
@@ -9654,6 +9676,20 @@ export function registerIpcHandlers(): void {
       // 防止工作区内的链接指向外部目录而被删除
       const real = realpathSync(resolved)
       if (!isAgentPathInScope(real)) return { success: false, error: '访问被拒绝：路径不在安全范围内' }
+      // 原生 Rust 删除（文件/空目录/递归目录；UNC 二次兜底）；异常/不可用回退 JS
+      const delEngine = getNativeIndexEngine()
+      if (delEngine?.deletePath) {
+        try {
+          const r = delEngine.deletePath(resolved, recursive)
+          if (r.success) return { success: true, ...(r.message ? { message: r.message } : {}) }
+          return { success: false, error: r.error ?? '删除失败' }
+        } catch (err) {
+          console.warn('[file] 原生删除失败，回退 JS 实现：', err)
+          recordNativeFallback('deletePath', 'NATIVE_ERROR')
+        }
+      } else {
+        recordNativeFallback('deletePath', 'ENGINE_UNAVAILABLE')
+      }
       const isDir = statSync(resolved).isDirectory()
       if (!isDir) {
         unlinkSync(resolved)
